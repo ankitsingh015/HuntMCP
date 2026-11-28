@@ -862,6 +862,14 @@ def _format_mutations(value: dict) -> str:
                      "tries to get around it.")
     if r.get("status") == "auth_lost":
         lines.append("AUTH LOST: the session stopped being authorized -- refresh it and run again.")
+    sm = r.get("smuggling") or {}
+    if sm.get("enabled"):
+        hs = sm.get("hosts") or []
+        n = Counter("held" if h.get("why_not") else (h.get("verdict") or "none") for h in hs)
+        lines.append("Smuggling (timing only): "
+                     + ", ".join(f"{k}={n[k]}" for k in ("positive", "negative", "inconclusive", "held") if n[k])
+                     + (f" | skipped: {_safe_label(sm.get('skipped'))}" if sm.get("skipped") else "")
+                     + (" | hosts probed: none" if not any(not h.get("why_not") for h in hs) else ""))
     if r.get("agent_variant_errors"):
         lines.append(f"Rejected extra_variants: {len(r['agent_variant_errors'])}")
     if value.get("path"):
@@ -869,6 +877,9 @@ def _format_mutations(value: dict) -> str:
     lines += [f"Honest limit: {h}" for h in r.get("honest_limits") or []]
     detail = [json.dumps(c, default=str)[:1500] for c in r.get("candidates") or []]
     detail += [f"rejected extra_variant: {e}" for e in r.get("agent_variant_errors") or []]
+    detail += ["smuggling " + json.dumps({k: h.get(k) for k in ("host", "port", "verdict", "probe", "variant",
+                                                                 "sends", "why", "why_not")}, default=str)[:400]
+               for h in sm.get("hosts") or []]
     lines.append(_quarantine("\n".join(detail) or "(no candidates)", source_label="mutation results"))
     route = next((x.get("route") for x in results if x.get("route")), "")
     return "\n".join(lines) + "\n" + _provenance_line(route or "")
@@ -900,7 +911,7 @@ def plan_mutations(walk_id: str, request_filter: str = "", max_requests: int = 5
 @app.tool()
 def run_mutations(plan_id: str, session_file: str = "", variants: str = "auto",
                   extra_variants: list[dict] | None = None, drop_variants: list[str] | None = None,
-                  upstream_proxy: str = "", bearer_token: str = "") -> str:
+                  upstream_proxy: str = "", bearer_token: str = "", smuggling: bool = False) -> str:
     """Spec 3a: send a plan_mutations plan as the SAME identity that walked
     (pass the walk's session_file; a different identity is refused). Every
     variant passes code gates: in scope, never a payment host, no
@@ -924,6 +935,14 @@ def run_mutations(plan_id: str, session_file: str = "", variants: str = "auto",
     only (grant + a walker-created object; N<=10, create endpoints <=3).
     Cache variants (and path tricks) always go to a unique `hmcb=` URL.
     bearer_token: only for an API that needs one (never stored).
+    smuggling (default False, spec 3c): ALSO run timing-only HTTP/1.1 request-
+    smuggling detection on the in-scope hosts of the recorded requests (at most
+    3): CL.TE first (plain, then TE obfuscations), TE.CL only if every CL.TE
+    probe was clearly negative. Needs the same human Pass-2 grant for the host;
+    one fresh connection per probe, no cookies, `POST /` only, counted against
+    the walk's cap and the budget; a positive needs a replicate. Result:
+    smuggling-candidate (probe type + timings) -- a lead; capturing another
+    user's request or poisoning a queue is manual and never done by this tool.
     upstream_proxy: Burp mirror, same rules as start_ui_walk. Results are
     LEADS (mass-assignment / param-removal-bypass / hpp / type-juggling /
     numeric-edge candidates, plus header-authz-bypass / method-override /
@@ -938,7 +957,8 @@ def run_mutations(plan_id: str, session_file: str = "", variants: str = "auto",
     job = job_runtime.start_thread_job(
         "ui-walk-mutations", _run_mutations_job, _UI_JOBS, plan_id, session_file=session_file,
         variants=variants or "auto", extra_variants=extra_variants or None,
-        drop_variants=drop_variants or None, upstream_proxy=upstream_proxy, bearer_token=bearer_token)
+        drop_variants=drop_variants or None, upstream_proxy=upstream_proxy, bearer_token=bearer_token,
+        smuggling=bool(smuggling))
     return f"Mutation run started for {plan_id}: job_id={job['job_id']}. Poll with check_mutations(job_id)."
 
 

@@ -281,7 +281,10 @@ never being the only place data lives:
    walker-owned objects, with restore) and work its candidates -- parameter
    level and request-level (routing headers, method override, content type,
    path/cache tricks on `hmcb=` URLs, GraphQL batching, races on walker-created
-   objects under the grant).
+   objects under the grant). `run_mutations(..., smuggling=True)` adds a
+   timing-only HTTP request-smuggling probe (CL.TE then TE.CL) on the
+   recorded in-scope hosts, again only under that grant; its
+   `smuggling-candidate` is a lead for manual confirmation.
    Teardown (`run_teardown`: cleanup, logout and account-deletion tests) is
    NEVER run by you or on an agent's initiative -- only when the human says
    the engagement is done.
