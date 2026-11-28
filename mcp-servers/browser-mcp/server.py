@@ -98,12 +98,14 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
                               session_file: str = "",
         session_storage: dict[str, str] | None = None) -> str:
     """Navigate to url in a real headless browser and check whether marker
-    actually executed as JS (a fired alert/confirm/prompt dialog containing
-    it, or document.title containing it) vs. merely being present in the
-    raw HTML response. Use this to confirm a suspected XSS actually runs in
-    a browser context before marking it CONFIRMED -- a payload that shows
-    up in raw_html but not in dialog/title is reflection, not proof of
-    execution. Pass cookie_header ("name=value; name2=value2"),
+    actually executed as JS vs. merely being reflected. Confirmed ONLY by
+    the per-call execution nonce: the page gets window.__hmcp_nonce (a fresh
+    random value each call, never in the URL), and the payload must alert()
+    it or write it into document.title/the DOM, e.g.
+    onerror="alert(window.__hmcp_nonce)" or
+    onerror="document.title=window.__hmcp_nonce". The marker appearing in a
+    dialog, document.title or raw HTML is reflection, NOT proof (apps echo
+    input into alerts and titles). Pass cookie_header ("name=value; name2=value2"),
     bearer_token, local_storage, and/or session_file to check this in a
     logged-in-only view -- see this server's module docstring for when to
     use which. Requires scope-gate clearance first (Tier-2)."""
@@ -118,14 +120,21 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
     if r["error"]:
         return f"Browser error: {r['error']}"
     lines = [f"URL: {url}", f"Marker: {marker!r}"]
-    if r["dialog_fired"]:
-        lines.append(f"✅ JS DIALOG FIRED containing marker: {r['dialog_text']!r} -- confirmed execution")
+    if r.get("dialog_nonce"):
+        lines.append("✅ EXECUTION NONCE alerted by page JS (window.__hmcp_nonce in a dialog) -- confirmed execution")
+    elif r.get("nonce_proof"):
+        lines.append("✅ EXECUTION NONCE written by page JS (window.__hmcp_nonce reached the DOM/title) -- confirmed execution")
+    elif r["dialog_fired"]:
+        lines.append(f"⚠ dialog shows marker (may be the app echoing input) -- NOT confirmed: {r['dialog_text']!r}")
     elif r["title_contains_marker"]:
-        lines.append("✅ document.title contains marker -- confirmed execution")
+        lines.append("⚠ marker reflected into document.title (not proof of execution) -- NOT confirmed; "
+                     "use a dialog payload or write window.__hmcp_nonce to prove JS ran")
     elif r["raw_html_contains_marker"]:
         lines.append("⚠ Marker present in raw HTML but did NOT execute (no dialog, title unchanged) -- reflection only, NOT confirmed")
     else:
         lines.append("✗ Marker not found in raw HTML, dialog, or title")
+    lines.append("To prove execution, the payload must write window.__hmcp_nonce into the title/DOM "
+                 "or alert it (value changes every call; do not hardcode)")
     if r["console_errors"]:
         lines.append(f"Console errors ({len(r['console_errors'])}): " + "; ".join(r["console_errors"][:5]))
     # C1a: same wire-provenance line as render_dom() -- see its own
@@ -259,11 +268,15 @@ async def fill_and_submit(url: str, field_values: dict[str, str], submit_selecto
                            then_check_marker: str = "", cookie_header: str = "",
                            bearer_token: str = "", local_storage: dict[str, str] | None = None,
                            session_file: str = "",
-        session_storage: dict[str, str] | None = None) -> str:
+        session_storage: dict[str, str] | None = None,
+        wait_ms: int = 2000) -> str:
     """Fill form fields (CSS selector -> value) and click submit_selector --
     for stored-XSS or business-logic flows needing a real form submission,
-    not just a GET. If then_check_marker is given, checks the resulting
-    page for a fired dialog containing it. Pass cookie_header/bearer_token/
+    not just a GET. If then_check_marker is given, reports whether the
+    resulting page confirms execution: only the per-call nonce
+    (window.__hmcp_nonce alerted or written to the title/DOM by the payload)
+    confirms; a dialog/title merely containing the marker does not. Waits
+    wait_ms after the submit (navigation included) for async sinks. Pass cookie_header/bearer_token/
     local_storage for a form that only appears once logged in. Pass
     session_file to save whatever session this submission establishes (a
     real login form) for reuse in later calls -- this is the tool that
@@ -278,15 +291,22 @@ async def fill_and_submit(url: str, field_values: dict[str, str], submit_selecto
         local_storage=local_storage or None,
         session_file=session_file or None,
         session_storage=session_storage or None,
+        wait_ms=wait_ms,
     )
     if r["error"]:
         return f"Browser error: {r['error']}"
     lines = [f"Submitted: {r['submitted']}", f"Title after submit: {r['title_after_submit']}"]
     if then_check_marker:
-        if r["dialog_fired"]:
-            lines.append(f"✅ JS DIALOG FIRED containing marker: {r['dialog_text']!r} -- confirmed execution")
+        if r.get("dialog_nonce"):
+            lines.append("✅ EXECUTION NONCE alerted by page JS (window.__hmcp_nonce in a dialog) -- confirmed execution")
+        elif r.get("nonce_proof"):
+            lines.append("✅ EXECUTION NONCE written by page JS (window.__hmcp_nonce reached the DOM/title) -- confirmed execution")
+        elif r["dialog_fired"]:
+            lines.append(f"⚠ dialog shows marker (may be the app echoing input) -- NOT confirmed: {r['dialog_text']!r}")
+        elif then_check_marker in (r["title_after_submit"] or ""):
+            lines.append("⚠ marker reflected into document.title (not proof of execution) -- NOT confirmed")
         else:
-            lines.append("✗ No dialog containing marker fired after submit")
+            lines.append("✗ No dialog or execution nonce observed after submit")
     # C1a: wire-provenance for the INITIAL (GET) navigation only -- see
     # browser_confirm.fill_and_submit()'s own comment on why the submit's
     # own (possibly POST) response isn't captured here too.
