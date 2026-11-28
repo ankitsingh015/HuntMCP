@@ -200,3 +200,56 @@ def test_agent_prompts_mention_3b_candidates_and_ops():
         assert s in ex, s
     hb = open(os.path.join(AGENTS, "huntbrain.md")).read()
     assert "request-level" in hb
+
+
+# -- spec 3c ---------------------------------------------------------------------
+def test_run_mutations_has_opt_in_smuggling_flag_documented():
+    import inspect
+    sig = inspect.signature(server.run_mutations)
+    assert sig.parameters["smuggling"].default is False
+    doc = _tools()["run_mutations"].description
+    for s in ("smuggling", "CL.TE", "TE.CL", "grant", "timing"):
+        assert s in doc, s
+
+
+def test_run_mutations_passes_smuggling_to_the_job(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(server.mutation_runner, "load_plan", lambda pid: {"plan_id": pid})
+    monkeypatch.setattr(server.job_runtime, "start_thread_job",
+                        lambda name, fn, jobs, plan_id, **kw: seen.update(kw) or {"job_id": "j1"})
+    server.run_mutations("p1", smuggling=True)
+    assert seen["smuggling"] is True
+    server.run_mutations("p1")
+    assert seen["smuggling"] is False
+
+
+def test_check_mutations_shows_smuggling_verdicts_quarantined(monkeypatch):
+    res = {"run_id": "m9", "plan_id": "p9", "walk_id": "w9", "status": "complete", "sent": 3, "results": [],
+           "candidates": [{"type": "smuggling-candidate", "host": "a.example.com", "probe": "CL.TE"}],
+           "created_ids": [], "restore_failures": [], "honest_limits": [], "burp_mirror": {"active": False},
+           "smuggling": {"enabled": True, "hosts": [
+               {"host": "a.example.com", "port": 443, "verdict": "positive", "probe": "CL.TE", "sends": 3,
+                "why": "CL.TE/plain stalled twice", "why_not": None},
+               {"host": "b.example.com", "port": 443, "verdict": "inconclusive", "probe": "", "sends": 1,
+                "why": "baseline not usable", "why_not": None},
+               {"host": "c.example.com", "port": 443, "verdict": None, "sends": 0, "why": "",
+                "why_not": "needs grant"}]}}
+    monkeypatch.setattr(server.job_runtime, "poll_thread_job",
+                        lambda jid, jobs: {"status": "done", "value": {"kind": "mutations", "result": res,
+                                                                       "path": None}})
+    out = server.check_mutations("job1")
+    assert "smuggling-candidate" in out
+    line = next(ln for ln in out.splitlines() if ln.startswith("Smuggling (timing only):"))
+    assert "positive=1" in line and "inconclusive=1" in line and "held=1" in line
+    assert out.index("Smuggling (timing only):") < out.index("UNTRUSTED-DATA-BEGIN")
+    assert "a.example.com" in out[out.index("UNTRUSTED-DATA-BEGIN"):]   # host text only inside the quarantine
+
+
+def test_agent_prompts_mention_smuggling_candidate():
+    ex = open(os.path.join(AGENTS, "exploit-agent.md")).read()
+    for s in ("smuggling-candidate", "smuggling=True", "CL.TE", "TE.CL", "request-smuggling"):
+        assert s in ex, s
+    hb = open(os.path.join(AGENTS, "huntbrain.md")).read()
+    assert "smuggling" in hb
+    root = open(os.path.join(os.path.dirname(AGENTS), "..", "CLAUDE.md")).read()
+    assert "spec-3c" in root and "smuggl" in root

@@ -35,7 +35,9 @@ sys.path.insert(0, os.path.dirname(_HERE))
 
 import browser_confirm  # noqa: E402
 import mutation_logic as M  # noqa: E402
+import mutation_smuggle as S3  # noqa: E402
 import mutation_xform as MX  # noqa: E402
+import scope_guard  # noqa: E402
 import ui_walk  # noqa: E402
 import ui_walk_events_logic  # noqa: E402
 import ui_walk_grant  # noqa: E402
@@ -60,7 +62,8 @@ HONEST_LIMITS = (
      "bearer token held only in page memory works only if bearer_token is passed."),
     ("A state-changing variant is only sent with a read-back GET to verify and restore it; objects "
      "without one are planned but not sent."),
-    "Duplicate HTTP headers and HTTP/2-only behaviour are not exercised (3c).",
+    ("HTTP/2-only behaviour (H2.CL / H2.TE) is not exercised; smuggling detection (opt-in, grant-gated) is "
+     "HTTP/1.1 timing only."),
     ("Race variants send parallel requests from one browser context, not single-packet sync, so a miss is "
      "not proof that there is no race."),
 )
@@ -363,7 +366,8 @@ class Runner:
         self.res = {"run_id": self.run_id, "plan_id": plan["plan_id"], "walk_id": self.walk_id,
                     "status": "complete", "error": None, "sent": 0, "results": [], "candidates": [],
                     "created_ids": [], "restore_failures": [], "left_null_keys": [], "blocked_hosts": [],
-                    "honest_limits": list(HONEST_LIMITS), "burp_mirror": {"active": False}}
+                    "honest_limits": list(HONEST_LIMITS), "burp_mirror": {"active": False},
+                    "smuggling": {"enabled": False}}
         self.ctx = None
         self.anon = None   # 3b: cookie-less context for the cache-deception follow-ups
         self.identity_probe: str | None = None
@@ -769,6 +773,101 @@ class Runner:
             self.res["candidates"] += self._candidates(v, resps[0], first, d, rb, race=race)
         return now if now is not None else s1
 
+    # -- 3c: timing-only smuggling detection (opt-in, same canary_submit grant)
+    SMUGGLE_HOST_CAP = 3
+
+    def _smuggle_targets(self) -> list[tuple[str, str, int]]:
+        """Distinct (scheme, host, port) of the recorded requests, in recorded order -- nothing else is ever probed."""
+        seen: list[tuple[str, str, int]] = []
+        for e in self.entries.values():
+            parts = urlsplit(e.get("url") or "")
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                continue
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            t = (parts.scheme, parts.hostname.lower(), port)
+            if t not in seen:
+                seen.append(t)
+        return seen
+
+    async def run_smuggling(self, *, stall_s: float = S3.STALL_S, timeout_s: float = S3.TIMEOUT_S) -> None:
+        out = self.res["smuggling"] = {"enabled": True, "hosts": []}
+        self.res["honest_limits"].append(
+            "Smuggling detection is HTTP/1.1 timing only (CL.TE then TE.CL, a few TE obfuscations): a negative "
+            "does not prove there is no desync (e.g. a front end that normalises, or HTTP/2 downgrade); a "
+            "positive is a lead that needs manual, careful confirmation.")
+        eligible = 0
+        for scheme, host, port in self._smuggle_targets():
+            item = {"host": host, "port": port, "tls": scheme == "https", "verdict": None, "probe": "",
+                    "variant": "", "why": "", "why_not": None, "sends": 0, "timings": []}
+            out["hosts"].append(item)
+            netloc = f"[{host}]" if ":" in host else host
+            url = f"{scheme}://{netloc}:{port}/"
+            if not self.scope(url):
+                item["why_not"] = "out of scope"
+            elif L.is_payment_host(host):
+                item["why_not"] = "payment host"
+            elif host in self.res["blocked_hosts"]:
+                item["why_not"] = "host blocked"
+            elif not ui_walk_grant.grant_allows(self.grant, host):
+                item["why_not"] = "needs grant"
+            elif eligible >= self.SMUGGLE_HOST_CAP:
+                item["why_not"] = f"host cap ({self.SMUGGLE_HOST_CAP})"
+            if item["why_not"]:
+                continue
+            eligible += 1
+            ip, err = await asyncio.to_thread(scope_guard.resolve_and_pin, host)
+            if err:
+                item["why_not"] = err[:160]
+                continue
+            stop: dict = {}
+            blocked: dict = {}
+            hdr = host if port in (80, 443) else f"{host}:{port}"
+            if ":" in host:
+                hdr = f"[{host}]" + ("" if port in (80, 443) else f":{port}")
+
+            def take(stop=stop) -> bool:
+                if time.monotonic() > self.deadline:
+                    stop["why"] = "time_limit"
+                    return False
+                if self.res["sent"] + 1 > self.max_sent:
+                    stop["why"] = "max_sent"
+                    return False
+                try:
+                    browser_confirm._enforce_budget("browser-mcp")
+                except BudgetExceeded as e:
+                    stop["why"], stop["err"] = "budget_exhausted", str(e)
+                    return False
+                if not self.counter.try_take(1, restore=False, cap=self.cap):
+                    stop["why"] = "cap-reached"
+                    return False
+                self.res["sent"] += 1
+                if self.delay:
+                    time.sleep(self.delay)
+                return True
+
+            def sender(data: bytes, host=host, port=port, tls=item["tls"], ip=ip, blocked=blocked) -> S3.Outcome:
+                o = S3.send_raw(host, port, tls, data, timeout_s=timeout_s, connect_ip=ip)
+                if o.status is not None and M.is_block_signal(o.status, o.body):
+                    blocked["v"] = True
+                    return S3.Outcome(o.elapsed_s, "error", 429, "blocked")
+                return o
+
+            res = await asyncio.to_thread(S3.detect, sender, hdr, stall_s=stall_s, take=take)
+            item.update(verdict=res.verdict, probe=res.probe, variant=res.variant, why=res.why,
+                        sends=res.sends, timings=res.timings)
+            if blocked:
+                self.res["blocked_hosts"].append(host)
+                item["why"] = "block signal (429 / WAF page) -- host stopped; nothing tries to get around it"
+            cand = S3.candidate(host, res)
+            if cand:
+                self.res["candidates"].append(cand)
+            if stop:
+                if stop["why"] == "cap-reached":
+                    item["why"] += " (cumulative per-walk cap reached)"
+                else:
+                    self.res["status"], self.res["error"] = stop["why"], stop.get("err")
+                break
+
 
 def _agent_extras(raw, entries: dict) -> tuple[dict, list[str]]:
     """3a parameter ops -> mutation_logic; 3b request ops -> mutation_xform (one item at a time so
@@ -791,7 +890,7 @@ def _agent_extras(raw, entries: dict) -> tuple[dict, list[str]]:
 async def run(plan_id: str, *, session_file: str, variants: str = "auto", extra_variants=None,
               drop_variants=None, scope_check=None, grant=_LOAD, upstream_proxy: str = "",
               max_sent: int = DEFAULT_MAX_SENT, action_delay_s: float | None = None,
-              wall_clock_s: int = RUN_WALL_CLOCK_S, bearer_token: str = "") -> dict:
+              wall_clock_s: int = RUN_WALL_CLOCK_S, bearer_token: str = "", smuggling: bool = False) -> dict:
     from playwright.async_api import async_playwright
 
     start = time.monotonic()
@@ -846,6 +945,10 @@ async def run(plan_id: str, *, session_file: str, variants: str = "auto", extra_
                     await runner.run_entry(pe, ctx_data, selected, extras, drops)
                 except _HostBlocked:
                     pass   # recorded in blocked_hosts; nothing tries to get around it
+            if smuggling and runner.res["status"] == "complete":
+                await runner.run_smuggling()
+            elif smuggling:
+                runner.res["smuggling"] = {"enabled": True, "hosts": [], "skipped": f"run {runner.res['status']}"}
         except _Stop as s:
             runner.res["status"], runner.res["error"] = s.status, s.error
         except Exception as e:  # noqa: BLE001 -- reported, never raised to the agent
