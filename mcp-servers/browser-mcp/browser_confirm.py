@@ -242,6 +242,62 @@ def _write_private_json(path: str, data: dict) -> None:
         raise
 
 
+NONCE_GLOBAL = "__hmcp_nonce"
+_NAV_WAIT_MS = 5000  # how long fill_and_submit waits for a click-triggered navigation
+
+
+def _new_exec_nonce() -> str:
+    """Fresh per-call random token for the execution-only oracle (#156).
+    It is never placed in the URL, the marker, or any request -- the only way
+    it reaches the page is the init script below, so it can only show up in
+    the DOM/title if JS actually ran in that page and wrote it there."""
+    import secrets
+    return secrets.token_hex(16)
+
+
+def _record_dialog(result: dict, message: str | None, marker: str | None, nonce: str) -> None:
+    """dialog_fired = a dialog carried the marker (fact only -- an app echoing
+    input does this); dialog_nonce = it carried the per-call nonce (proof)."""
+    message = message or ""
+    if marker and marker in message:
+        result["dialog_fired"] = True
+        result["dialog_text"] = message
+    if nonce in message:
+        result["dialog_nonce"] = True
+        result["dialog_text"] = result.get("dialog_text") or "<execution nonce>"
+
+
+async def _install_nonce(context, nonce: str) -> None:
+    # Non-enumerable/read-only so a generic `Object.assign({}, window)` /
+    # `for (k in window)` / JSON.stringify(window)-style dump on the page does
+    # not copy it into the DOM and fake proof. Limit: this does not stop a
+    # script that names the property directly or uses getOwnPropertyNames --
+    # that is still page JS executing, which is what the oracle asserts.
+    await context.add_init_script(
+        f"Object.defineProperty(window, {json.dumps(NONCE_GLOBAL)}, "
+        f"{{value: {json.dumps(nonce)}, enumerable: false, writable: false, configurable: false}});")
+
+
+_NONCE_PROBE_JS = (
+    "n => document.title.includes(n) || document.documentElement.outerHTML"
+    ".replace(/<script[\\s\\S]*?<\\/script>/gi, '').includes(n)")
+
+
+async def _nonce_in_page(page, nonce: str) -> bool:
+    """True if the per-call nonce was written into document.title or the DOM
+    of the main frame or any child frame (the init script defines it in every
+    frame, so a payload rendered in an iframe counts too) -- proof that script
+    executed. Marker/title reflection is NOT proof. A frame that cannot be
+    evaluated (detached, navigating) is skipped, never counted as proof."""
+    for frame in page.frames:
+        try:
+            if await frame.evaluate(_NONCE_PROBE_JS, nonce):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
                               timeout_ms: int = DEFAULT_TIMEOUT_MS,
                               cookie_header: str | None = None,
@@ -251,13 +307,15 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
         session_storage: dict[str, str] | None = None) -> dict:
     """Navigate to url in a real headless browser and check whether marker
     actually executed as JS, vs. merely appearing in the raw response body.
-    Checks three signals: (1) any JS dialog (alert/confirm/prompt) whose
-    text contains marker -- the classic XSS PoC signal, (2) document.title
-    containing marker, (3) marker present in the raw HTML source at all
-    (reflection, not proof of execution on its own). A payload that is
-    present in raw_html_contains_marker but NOT in dialog_fired/
-    title_contains_marker is exactly the "reflected but not confirmed"
-    case exploit-agent's rationalizations-to-reject table warns about.
+    Execution is confirmed (execution_confirmed) ONLY by the per-call nonce:
+    a fresh random token exposed to the page as window.__hmcp_nonce
+    (returned as exec_nonce, never in the URL/input) that the payload's own
+    JS either alert()ed (dialog_nonce) or wrote into document.title/the DOM
+    (nonce_proof), e.g. onerror="alert(window.__hmcp_nonce)" or
+    onerror="document.title=window.__hmcp_nonce". dialog_fired (a dialog
+    carrying marker), title_contains_marker and raw_html_contains_marker are
+    reflection facts only, never proof: an app can alert('Saved: '+input) or
+    set document.title from user input with zero execution (#156).
     cookie_header/bearer_token/local_storage/session_file (see _new_page()) seed an authenticated
     session before navigating, for confirming XSS in a logged-in-only
     view."""
@@ -265,10 +323,13 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
+    nonce = _new_exec_nonce()
     result = {
         "url": url, "marker": marker,
         "dialog_fired": False, "dialog_text": None,
         "title_contains_marker": False, "raw_html_contains_marker": False,
+        "exec_nonce": nonce, "dialog_nonce": False,
+        "nonce_proof": False, "execution_confirmed": False,
         "console_errors": [], "error": None,
         "status": None, "final_url": None,
     }
@@ -278,11 +339,10 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
         try:
             context, page = await _new_page(browser, url, cookie_header, bearer_token, local_storage, session_file,
                                             session_storage=session_storage)
+            await _install_nonce(context, nonce)
 
             async def _on_dialog(dialog):
-                if marker in (dialog.message or ""):
-                    result["dialog_fired"] = True
-                    result["dialog_text"] = dialog.message
+                _record_dialog(result, dialog.message, marker, nonce)
                 await dialog.dismiss()
 
             page.on("dialog", _on_dialog)
@@ -303,6 +363,8 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
                 pass
 
             result["title_contains_marker"] = marker in await page.title()
+            result["nonce_proof"] = result["dialog_nonce"] or await _nonce_in_page(page, nonce)
+            result["execution_confirmed"] = result["nonce_proof"]
         except Exception as e:
             result["error"] = str(e)
         finally:
@@ -446,20 +508,29 @@ async def fill_and_submit(url: str, field_values: dict[str, str], submit_selecto
                            bearer_token: str | None = None,
                            local_storage: dict[str, str] | None = None,
                            session_file: str | None = None,
-        session_storage: dict[str, str] | None = None) -> dict:
+        session_storage: dict[str, str] | None = None,
+        wait_ms: int = 2000) -> dict:
     """Fill form fields (selector -> value) and click submit_selector --
     for stored-XSS/business-logic confirmation flows that need a real
     submission, not just a GET request. If then_check_marker is given,
-    checks the resulting page the same way check_js_execution does
-    (dialog fired / title contains marker) after the submit completes.
+    checks the resulting page the same way check_js_execution does: only the
+    per-call nonce (window.__hmcp_nonce) alert()ed or written into the
+    title/DOM by the payload confirms (execution_confirmed); a dialog or title
+    merely carrying the marker (dialog_fired / title_after_submit) never does.
+    After the click (waiting for the navigation if the click causes one, with
+    a short fallback when it does not) it waits wait_ms for async sinks
+    before reading the page.
     cookie_header/bearer_token/local_storage/session_file (see _new_page()) seed an authenticated
     session before navigating, for a form that only appears once logged in."""
     _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
+    nonce = _new_exec_nonce()
     result = {"url": url, "submitted": False, "dialog_fired": False,
               "dialog_text": None, "title_after_submit": None, "error": None,
+              "exec_nonce": nonce, "dialog_nonce": False, "nonce_proof": False,
+              "execution_confirmed": False, "final_url_after_submit": None,
               "status": None, "final_url": None}
 
     async with async_playwright() as p:
@@ -467,11 +538,10 @@ async def fill_and_submit(url: str, field_values: dict[str, str], submit_selecto
         try:
             context, page = await _new_page(browser, url, cookie_header, bearer_token, local_storage, session_file,
                                             session_storage=session_storage)
+            await _install_nonce(context, nonce)
 
             async def _on_dialog(dialog):
-                if then_check_marker and then_check_marker in (dialog.message or ""):
-                    result["dialog_fired"] = True
-                    result["dialog_text"] = dialog.message
+                _record_dialog(result, dialog.message, then_check_marker, nonce)
                 await dialog.dismiss()
 
             page.on("dialog", _on_dialog)
@@ -492,10 +562,27 @@ async def fill_and_submit(url: str, field_values: dict[str, str], submit_selecto
             for selector, value in field_values.items():
                 await page.fill(selector, value, timeout=timeout_ms)
 
-            await page.click(submit_selector, timeout=timeout_ms)
-            await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+            # Wrap the click in expect_navigation so we read the POST-submit
+            # page, not the pre-navigation one. A click that does not navigate
+            # (JS-handled submit) just times out the short wait below -- only
+            # after the click itself succeeded, so a real click failure still
+            # surfaces as an error.
+            from playwright.async_api import TimeoutError as _PWTimeout
+            clicked = False
+            try:
+                async with page.expect_navigation(wait_until="domcontentloaded",
+                                                  timeout=min(timeout_ms, _NAV_WAIT_MS)):
+                    await page.click(submit_selector, timeout=timeout_ms)
+                    clicked = True
+            except _PWTimeout:
+                if not clicked:
+                    raise
             result["submitted"] = True
+            await page.wait_for_timeout(wait_ms)
             result["title_after_submit"] = await page.title()
+            result["final_url_after_submit"] = page.url
+            result["nonce_proof"] = result["dialog_nonce"] or await _nonce_in_page(page, nonce)
+            result["execution_confirmed"] = result["nonce_proof"]
         except Exception as e:
             result["error"] = str(e)
         finally:
