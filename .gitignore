@@ -95,6 +95,10 @@ mcp-health.json
 # Structured audit log — per-engagement Tier-2 call log, real target data.
 data/audit.jsonl
 
+# #163 names-only flow trace (scripts/hooks/flow_trace_hook.py) when no
+# engagement is active; per-engagement copies live under data/engagements/.
+data/flow_trace.jsonl
+
 # S6 hook-tamper-resistance confirm token (mcp-servers/hook_confirm.py) —
 # repo/toolchain-scoped, not per-engagement, so it lives directly under
 # data/ rather than data/engagements/<slug>/; regenerated locally each time

@@ -18,6 +18,14 @@ docstring already gives for staying heuristic rather than inventing an
 unscored formula). A future increment can add that classification once
 real usage data across enough engagements exists to calibrate against.
 
+#163 step 0 closes the coverage gap described next: compute_utilization()
+also reads flow_trace.jsonl (flow_trace.py, written by the names-only
+PostToolUse hook scripts/hooks/flow_trace_hook.py), so pure-Python MCP
+tools, skill loads and agent spawns now count as used. Their inventory is
+derived from the repo by wiring_graph.py (every registered server's
+@app.tool() names, every .claude/skills/*, every .claude/agents/*), not a
+hand-kept list. The paragraph below describes the audit-log half only.
+
 Also honest about coverage: audit_log.jsonl only records calls routed
 through tool_resolver.run_tool()/job_runtime.start_job() -- the external-
 binary Tier-2 tools (subfinder/httpx/katana/nuclei/ffuf/dalfox/sqlmap/nmap/
@@ -40,15 +48,58 @@ import os
 import sys
 
 try:
+    import flow_trace
     import sandbox_runner
     import telemetry
+    import wiring_graph
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import flow_trace
     import sandbox_runner
     import telemetry
+    import wiring_graph
 
 
-def compute_utilization(audit_log_path: str | None = None) -> dict:
+def _flow_utilization(flow_trace_path: str | None) -> dict:
+    """Per-kind counts from flow_trace.jsonl against the repo-derived
+    inventory. Names seen in the trace but not in the inventory (another
+    plugin's skill, a personal MCP server, a built-in agent type) go to
+    unregistered_seen, never into the inventory."""
+    records, found = flow_trace.read(flow_trace_path)
+    try:
+        g = wiring_graph.load()
+    except Exception as exc:  # noqa: BLE001 -- never lose the audit-log half
+        return {"trace_found": found, "error": f"wiring graph unreadable: {type(exc).__name__}: {exc}"}
+    inventory = {
+        "mcp_tool": {f"mcp__{srv}__{tool}" for srv, tools in g.mcp_tools.items() for tool in tools},
+        "skill": set(g.skills),
+        "agent_spawn": set(g.agents),
+    }
+    counts: dict[str, dict[str, int]] = {k: {} for k in ("mcp_tool", "skill", "agent_spawn", "builtin")}
+    for rec in records:
+        bucket = counts.get(rec["kind"])
+        if bucket is not None:
+            bucket[rec["name"]] = bucket.get(rec["name"], 0) + 1
+
+    def section(kind: str) -> dict:
+        by_name = {name: counts[kind].get(name, 0) for name in inventory[kind]}
+        return {"by_name": by_name, "never_used": sorted(n for n, c in by_name.items() if c == 0)}
+
+    return {
+        "trace_found": found,
+        "mcp_tools": section("mcp_tool"),
+        "skills": section("skill"),
+        "agents": section("agent_spawn"),
+        "builtin": counts["builtin"],
+        "unregistered_seen": {
+            kind: {n: c for n, c in counts[kind].items() if n not in inventory[kind]}
+            for kind in ("mcp_tool", "skill", "agent_spawn")
+            if any(n not in inventory[kind] for n in counts[kind])
+        },
+    }
+
+
+def compute_utilization(audit_log_path: str | None = None, flow_trace_path: str | None = None) -> dict:
     """Offline, read-only. Reuses telemetry.audit_log_totals() (P2-TEL,
     already read-only) for the raw per-tool call counts rather than
     re-parsing audit.jsonl a second time. Returns {"by_tool": {<tool>: N,
@@ -56,7 +107,11 @@ def compute_utilization(audit_log_path: str | None = None) -> dict:
     -- by_tool always has one entry per KNOWN tool (0 if never called);
     unregistered_tools_seen holds any audit_log tool name outside the known
     inventory, reported separately rather than silently dropped or silently
-    folded into the known set."""
+    folded into the known set.
+
+    "flow" (#163) is the flow_trace.jsonl half: {trace_found, mcp_tools,
+    skills, agents: {by_name, never_used}, builtin: {name: N},
+    unregistered_seen: {kind: {name: N}}}."""
     totals = telemetry.audit_log_totals(audit_log_path)
     observed_by_tool = totals["by_tool"]
 
@@ -67,4 +122,5 @@ def compute_utilization(audit_log_path: str | None = None) -> dict:
         tool: count for tool, count in observed_by_tool.items() if tool not in known_tools
     }
 
-    return {"by_tool": by_tool, "never_used": never_used, "unregistered_tools_seen": unregistered_tools_seen}
+    return {"by_tool": by_tool, "never_used": never_used, "unregistered_tools_seen": unregistered_tools_seen,
+            "flow": _flow_utilization(flow_trace_path)}
