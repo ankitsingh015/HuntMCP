@@ -195,7 +195,7 @@ def _record_auth(auth_by_host: dict, request, engagement) -> None:
         if not auth:
             return
         host = scope_guard._host_of(request.url)
-        if scope_guard.is_in_scope(host, engagement):
+        if _explicit_in_scope(host, engagement):
             auth_by_host[host] = auth
     except Exception:
         pass
@@ -223,7 +223,8 @@ def _record_nav(nav_hosts: list, request, page=None) -> None:
 def _explicit_in_scope(url_or_host: str, engagement) -> bool:
     """Explicit engagement.in_scope match (NOT scope_guard.is_in_scope's
     safe-test-host shortcut), out_of_scope still winning."""
-    host = (scope_guard._host_of(url_or_host) or "").lower()
+    # strip the leading dot Chromium puts on Domain= cookies (".app.d" == "app.d")
+    host = (scope_guard._host_of(url_or_host) or "").lower().strip(".")
     if not host:
         return False
     exact_in = host in engagement.in_scope
@@ -266,26 +267,27 @@ def _app_url(page, login_url: str, engagement) -> str:
 
 def _pick_authorization(auth_by_host: dict, engagement) -> str | None:
     for host, value in auth_by_host.items():
-        if scope_guard.is_in_scope(host, engagement):
+        if _explicit_in_scope(host, engagement):
             return value
     return None
 
 
 def _filter_cookies_in_scope(cookies: list[dict], engagement) -> list[dict]:
     """Keep only cookies whose domain is an in-scope host -- drops unrelated
-    Google/FB/LinkedIn cookies (invariant I2)."""
+    Google/FB/LinkedIn cookies (invariant I2). Explicit in_scope only (#155): the
+    safe-test-host shortcut would keep stray localhost/example.* cookies."""
     out = []
     for c in cookies:
-        if scope_guard.is_in_scope(c.get("domain", ""), engagement):
+        if _explicit_in_scope(c.get("domain", ""), engagement):
             out.append({k: c.get(k) for k in _COOKIE_KEYS})
     return out
 
 
 def _filter_storage_state(storage: dict, engagement) -> dict:
     cookies = [c for c in storage.get("cookies", []) or []
-               if scope_guard.is_in_scope(c.get("domain", ""), engagement)]
+               if _explicit_in_scope(c.get("domain", ""), engagement)]
     origins = [o for o in storage.get("origins", []) or []
-               if scope_guard.is_in_scope(o.get("origin", ""), engagement)]
+               if _explicit_in_scope(o.get("origin", ""), engagement)]
     return {"cookies": cookies, "origins": origins}
 
 
