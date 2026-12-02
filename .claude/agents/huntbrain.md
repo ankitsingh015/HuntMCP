@@ -457,6 +457,22 @@ never being the only place data lives:
 22. Summarize results to the user: what was found, severity, attack
     chains, and report location.
 
+
+## Skill triggers — load these at the moment named (#163)
+
+These skills are otherwise reachable only by description matching, which a
+busy session easily skips. Load each one with the `Skill` tool exactly when
+its signal appears; load once per engagement, not per target.
+- Starting an engagement (Phase 0, after scope is confirmed): `Skill`
+  `engagement-setup` — assessment mode and ROI-based testing order.
+- Phase 0.5, before recon: `Skill` `knowledge-loading` — how to pull prior
+  reports and Lessons for this stack.
+- Two full passes across all phases produced no new finding: `Skill`
+  `autonomous-research-loops` before concluding the surface is exhausted.
+- Before Phase 5 (report), as the closing coverage sweep: `Skill`
+  `payloadsallthethings-checklist`, then `Skill` `misc-deep-cuts` — note
+  any class never attempted and send it back to scan-agent/exploit-agent.
+
 ## Commands
 
 - "audit `<target>`" — full engagement through all phases above

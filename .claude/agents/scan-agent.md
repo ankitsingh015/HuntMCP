@@ -1,7 +1,7 @@
 ---
 name: scan-agent
 description: Level 2 specialist — detects vulnerabilities across 30+ classes using nuclei, sqlmap, dalfox, and ffuf for a HuntMCP engagement. Spawned by huntbrain with recon's live hosts/endpoints.
-tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__nuclei-mcp, mcp__sqlmap-mcp, mcp__dalfox-mcp, mcp__ffuf-mcp, mcp__writeup-mcp, mcp__waf-bypass-mcp, mcp__playwright-mcp, mcp__schemathesis-mcp
+tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__nuclei-mcp, mcp__sqlmap-mcp, mcp__dalfox-mcp, mcp__ffuf-mcp, mcp__writeup-mcp, mcp__waf-bypass-mcp, mcp__playwright-mcp, mcp__browser-mcp, mcp__schemathesis-mcp
 model: sonnet
 permissionMode: default
 ---
@@ -208,6 +208,27 @@ back incomplete/blocked. Once the CLI's `should_escalate_to_browser` field
 turns `true` (three consecutive throttled runs on the same host by default),
 switch that host's remaining scan coverage to `mcp__playwright-mcp`/
 `mcp__browser-mcp` instead of retrying the same raw-HTTP scanner again.
+
+
+## Skill triggers — load on the signal (#163)
+
+Load with the `Skill` tool the first time the signal appears on any endpoint:
+- An upload form, multipart endpoint, or a parameter holding a file name or
+  path (`file`, `path`, `doc`, `template`, `download`): `Skill`
+  `file-upload-and-traversal`.
+- XML anywhere: `Content-Type: application/xml`/`text/xml`, SOAP, SAML,
+  RSS, or an upload that accepts SVG/DOCX/XLSX: `Skill` `xxe`.
+- A parameter value reflected into a response header (`Location`,
+  `Set-Cookie`, custom headers): `Skill` `crlf-injection`.
+- A JSONP `callback=` parameter, JSON served as script, or an
+  AngularJS/Vue/React app with user-controlled template input: `Skill`
+  `xssi-and-client-framework`.
+- `supabase.co`/`firebaseio.com` reached from the app: `Skill`
+  `baas-security`.
+- A payload still blocked after waf-bypass-mcp's tiers: `Skill`
+  `waf-evasion-encoding-playbook`.
+- Repeated 4xx/5xx/TLS/connection errors you can't explain: `Skill`
+  `curl-decision-tree-and-persistence` before retrying or giving up.
 
 ## Return to HuntBrain
 

@@ -186,12 +186,6 @@ _ALLOWED_UNGRANTED_BODY_REFS: set[tuple[str, str]] = {
     # report-agent tells the HUMAN that browser-mcp's run_teardown is the
     # final step; report-agent never calls it itself.
     ("report-agent", "browser-mcp"),
-    # KNOWN GAP, not intentional: scan-agent's WAF-escalation paragraph says
-    # to "switch to mcp__playwright-mcp/mcp__browser-mcp", but scan-agent is
-    # granted only playwright-mcp. Granting browser-mcp to scan-agent widens a
-    # Tier-2 capability, so it needs a human decision (#163 follow-up). Remove
-    # this entry once decided -- the stale check below forces that.
-    ("scan-agent", "browser-mcp"),
 }
 
 # Registered MCP servers no agent tools:/command references. Empty today.
@@ -202,36 +196,16 @@ _ALLOWED_ORPHAN_SERVERS: set[str] = set()
 # Agent(...) list.
 _ALLOWED_ORPHAN_AGENTS: set[str] = set()
 
-# Skills no agent or command names explicitly. These are reachable only by
-# Claude Code's description matching: any agent with the `Skill` tool can
-# load them when the task matches the skill's description. Intentional, but
-# listed one by one so a NEW skill must either be referenced by an agent or
-# be added here on purpose.
+# Skills no agent or command names explicitly. Every engagement skill is
+# wired to an agent trigger (#163 Q2); only these stay description-only, on
+# purpose:
 _ALLOWED_ORPHAN_SKILLS: set[str] = {
-    "active-directory-and-network-pivot",
-    "autonomous-research-loops",
-    "baas-security",
-    "cicd-and-supply-chain",
-    "crlf-injection",
-    "curl-decision-tree-and-persistence",
+    # Most programs ban DoS testing (e.g. Bentley). Not auto-triggered by any
+    # agent; load it only when engagement rules explicitly allow resilience
+    # testing.
     "dos-and-resilience",
-    "email-security",
-    "engagement-setup",
-    "file-upload-and-traversal",
-    "identity-lifecycle-and-ato",
-    "knowledge-loading",
-    "kubernetes-and-container-security",
-    "mcp-server-security",
-    "microservices-and-internal-api",
-    "misc-deep-cuts",
-    "mobile-app-security",
-    "payloadsallthethings-checklist",
-    "tool-usage-and-curl",
-    "waf-evasion-encoding-playbook",
     # Meta-skill for authors of skills, not used during an engagement.
     "writing-great-skills",
-    "xssi-and-client-framework",
-    "xxe",
 }
 
 

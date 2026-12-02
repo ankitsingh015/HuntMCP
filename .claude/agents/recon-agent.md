@@ -210,6 +210,32 @@ flags anything abandoned for 30+ minutes).
    result. Top 1000 ports by default; `--deep` uses `scan_deep(target,
    "1-10000")` instead (also backgrounded the same way).
 
+
+## Skill triggers — load on the signal, then report it to HuntBrain (#163)
+
+Load with the `Skill` tool the first time the signal shows up, and name the
+signal + skill in your return so HuntBrain routes the follow-up testing.
+- Every in-scope apex domain (passive DNS only): `Skill` `email-security`
+  — SPF/DMARC/DKIM gaps.
+- JS bundle or config references `supabase.co`, `firebaseio.com`,
+  `firebaseapp.com` or `identitytoolkit.googleapis.com`: `Skill`
+  `baas-security`.
+- A public repo, `.github/workflows`, CI badge, or a package manifest
+  (`package.json`, `requirements.txt`, `go.mod`) tied to the target:
+  `Skill` `cicd-and-supply-chain`.
+- An APK/IPA, app-store link, or a mobile-only API host: `Skill`
+  `mobile-app-security`.
+- Kubernetes/container surface (ports 6443/10250/2375/2379, `*.k8s.*`
+  hosts, kubelet/dashboard titles): `Skill`
+  `kubernetes-and-container-security`.
+- Service-discovery or internal-API surface (Consul, Eureka, Nacos,
+  Zipkin, gRPC reflection, Spring actuator): `Skill`
+  `microservices-and-internal-api`.
+- An MCP endpoint, chatbot with tool calling, or RAG search: `Skill`
+  `mcp-server-security` (with `emerging-surfaces`).
+- Before any manual `curl` against the target: `Skill`
+  `tool-usage-and-curl` (once).
+
 ## Return to HuntBrain
 
 Return a **summary**, not raw tool dumps: subdomains, live hosts (URL,

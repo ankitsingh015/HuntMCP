@@ -155,13 +155,34 @@ def slugify(target: str) -> str:
     return slug or "unnamed-target"
 
 
+# Exactly the shape slugify() produces: lowercase alphanumeric runs joined by
+# single hyphens -- no "/", "..", ".", whitespace or leading/trailing "-".
+_SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+
+# Returned for a pointer holding anything set_active_target() could never
+# have written (e.g. "../../x"). Contains "_", so slugify() can never produce
+# it and no real target ever lives there. Deliberately a value, NOT an
+# exception: audit_log.py and other modules resolve paths at IMPORT time,
+# before scope_gate_hook.py's fail-closed net exists, so raising here would
+# crash the gate (exit 1 == allow). With this slug, resolve() stays inside
+# the engagements root and engagement.yaml resolves to a file that does not
+# exist -> the gate blocks every real target host (fail closed). And not
+# None: None would silently fall back to the repo-root legacy
+# engagement.yaml, a possibly different scope.
+INVALID_POINTER_SLUG = "_invalid-active-pointer"
+
+
 def get_active_target(pointer_path: str | None = None) -> str | None:
     pointer_path = ACTIVE_POINTER if pointer_path is None else pointer_path
     if not os.path.isfile(pointer_path):
         return None
     with open(pointer_path) as f:
         slug = f.read().strip()
-    return slug or None
+    if not slug:
+        return None
+    if not _SLUG_RE.match(slug):
+        return INVALID_POINTER_SLUG
+    return slug
 
 
 def set_active_target(target: str, pointer_path: str | None = None,

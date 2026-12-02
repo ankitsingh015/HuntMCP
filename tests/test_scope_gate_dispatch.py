@@ -147,3 +147,45 @@ def test_real_dispatch_allows_plain_bash_with_no_engagement(tmp_path, isolated_e
     payload = {"tool_name": "Bash", "tool_input": {"command": "git status"}}
     code, _ = _dispatch(payload, env_extra=env)
     assert code == 0
+
+
+def _traversal_pointer_env(tmp_path):
+    """#163 Q5: pointer escapes the engagements root to a directory holding an
+    attacker-chosen engagement.yaml that puts evil-target.com in scope."""
+    root = tmp_path / "engagements"
+    root.mkdir()
+    evil = tmp_path / "evil"
+    evil.mkdir()
+    (evil / "engagement.yaml").write_text(
+        "target: evil-target.com\nin_scope:\n  - evil-target.com\nout_of_scope: []\n"
+    )
+    pointer = tmp_path / ".active-engagement"
+    pointer.write_text("../evil")
+    return {"HUNTMCP_ACTIVE_POINTER": str(pointer), "HUNTMCP_ENGAGEMENTS_ROOT": str(root),
+            "HUNTMCP_ENGAGEMENT_PATH": "",
+            # never read a real, currently-valid human confirm token
+            "HUNTMCP_HOOK_CONFIRM_PATH": str(tmp_path / "hook-edit-confirm.json")}
+
+
+def test_real_dispatch_blocks_tier2_when_pointer_escapes_engagements_root(tmp_path):
+    env = _traversal_pointer_env(tmp_path)
+    payload = {"tool_name": "Bash", "tool_input": {"command": "nuclei -u evil-target.com"}}
+    code, err = _dispatch(payload, env_extra=env)
+    assert code == 2, f"traversal pointer must fail closed, got exit {code}: {err}"
+    assert "BLOCKED" in err
+
+
+def test_real_dispatch_still_blocks_protected_edit_when_pointer_is_invalid(tmp_path):
+    env = _traversal_pointer_env(tmp_path)
+    payload = {"tool_name": "Edit", "tool_input": {
+        "file_path": str(REPO_ROOT / ".claude" / "settings.json"),
+        "old_string": "a", "new_string": "b"}}
+    code, err = _dispatch(payload, env_extra=env)
+    assert code == 2, f"protected-path edit must stay blocked, got exit {code}: {err}"
+
+
+def test_real_dispatch_invalid_pointer_does_not_block_plain_reads(tmp_path):
+    env = _traversal_pointer_env(tmp_path)
+    payload = {"tool_name": "Read", "tool_input": {"file_path": str(REPO_ROOT / "README.md")}}
+    code, _ = _dispatch(payload, env_extra=env)
+    assert code == 0
