@@ -174,7 +174,28 @@ async def _new_page(browser, url: str, cookie_header: str | None,
     return context, await context.new_page()
 
 
-async def _save_session(context, session_file: str | None) -> None:
+def _load_engagement():
+    """Indirection so tests can inject a scope_guard.Engagement."""
+    import scope_guard
+
+    return scope_guard.load_engagement()
+
+
+def _scope_filter_state(state: dict, engagement) -> dict:
+    """#155: keep only explicitly in-scope cookies/origins (leading dot stripped,
+    out_of_scope wins, no safe-test-host shortcut) -- the same rule
+    session_capture applies -- including the sessionStorage sidecar's origins."""
+    import session_capture
+
+    out = {**state, **session_capture._filter_storage_state(state, engagement)}
+    side = state.get(SESSION_STORAGE_KEY)
+    if isinstance(side, dict):
+        out[SESSION_STORAGE_KEY] = {o: kv for o, kv in side.items()
+                                    if session_capture._explicit_in_scope(o, engagement)}
+    return out
+
+
+async def _save_session(context, session_file: str | None, engagement=None) -> None:
     """Persist the context's current cookies/localStorage back to
     session_file, if one was given -- called from every function's
     `finally` block, right before the browser (and therefore the
@@ -203,6 +224,8 @@ async def _save_session(context, session_file: str | None) -> None:
             side[origin] = entries
     if side:
         state[SESSION_STORAGE_KEY] = side
+    if engagement is not None:
+        state = _scope_filter_state(state, engagement)
     _write_private_json(session_file, state)
 
 
@@ -742,7 +765,15 @@ async def finish_manual_intervention(session_file: str) -> dict:
     try:
         result["final_url"] = page.url
         result["final_title"] = await page.title()
-        await _save_session(context, session_file)
+        # #155: a human-driven window may have passed through a third-party IdP;
+        # persist only in-scope state, and fail CLOSED (write nothing) with no engagement
+        try:
+            engagement = _load_engagement()
+        except Exception as e:
+            result["error"] = ("no active engagement -- refusing to write an unfiltered session file "
+                               f"(write engagement.yaml first): {e}")
+        else:
+            await _save_session(context, session_file, engagement)
     except Exception as e:
         result["error"] = str(e)
     # Close/stop guarded separately from the state-capture above -- a human
