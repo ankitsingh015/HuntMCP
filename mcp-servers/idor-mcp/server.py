@@ -38,6 +38,7 @@ import identity_store
 import idor_sweep
 import session_context
 import state_change_confirm
+import ui_walk_grant
 from audit_log import log_call as _log_call
 from budget_guard import BudgetExceeded
 from budget_guard import enforce as _enforce_budget
@@ -261,6 +262,17 @@ def _audit(tool: str, url: str, start: float, requests: int = 0, extra=()) -> No
               returncode=None, duration_ms=(time.monotonic() - start) * 1000, block=None)
 
 
+# Shown on every state-change BLOCKED message: the once-per-engagement alternative.
+def _grant_hint() -> str:
+    try:
+        path = os.path.relpath(ui_walk_grant.grant_path())
+    except (RuntimeError, ValueError):
+        path = "data/engagements/<slug>/ui-walk-authorized.yaml"
+    return ("Or, to approve ALL state-changing replays on in-scope hosts for this whole engagement at once, "
+            "ask the user to run `scripts/grant-state-change.sh` in their own terminal and press y "
+            f"(it writes {path}; you cannot run it or write that file).")
+
+
 @app.tool()
 def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
                           owner_cookie_header: str = "", owner_bearer_token: str = "",
@@ -339,7 +351,7 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
                     f"researcher-owned captured identities and the engagement pre-authorized {_FAST_CLASS!r}, "
                     "so one fast-path confirmation is enough (no fingerprint). Ask the user to run in their "
                     f"own terminal: scripts/confirm-state-change.sh {shlex.quote(host)} {','.join(needed)} "
-                    f"--class {_FAST_CLASS} -- no request was sent.")
+                    f"--class {_FAST_CLASS} -- no request was sent. {_grant_hint()}")
         else:
             fingerprint = authz_diff.workflow_fingerprint(wf, owner_headers, other_headers)
             summary = authz_diff.workflow_summary(wf, owner_headers, other_headers)
@@ -355,7 +367,7 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
                     f"single-use confirmation bound to exactly what will be sent: {summary}. "
                     "Ask the user to read that, then run in their own "
                     f"terminal: scripts/confirm-state-change.sh {shlex.quote(host)} {','.join(needed)} {fingerprint} "
-                    "-- no request was sent.")
+                    f"-- no request was sent. {_grant_hint()}")
     result = authz_diff.run_two_step(wf, owner_headers, other_headers,
                                      budget_cb=lambda: _enforce_budget("idor-mcp"), approval=approval)
     lines = [f"Workflow: {redact_text(url)} -> {redact_text(step2_url_template)}",

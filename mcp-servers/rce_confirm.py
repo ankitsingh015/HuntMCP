@@ -16,9 +16,10 @@ human confirm" here means a SEPARATE, human-run script
 (scripts/confirm-os-shell.sh) that:
 
   1. Refuses to run at all unless its stdin is a genuine interactive TTY.
-  2. Requires typing the exact target string back, not just an Enter-key
-     confirm -- a deliberate second friction point against reflexively
-     hitting Enter.
+  2. Asks a plain y/n question that names the target (user decision
+     2026-12-03: the old type-the-target-back phrase was too much typing).
+     A bare Enter, or anything but y/yes, declines; the old typed target
+     is still accepted.
   3. On success, writes a single-use, time-limited confirmation token,
      bound to that target (check_and_consume() takes the target and
      refuses a token confirmed for a different one).
@@ -90,12 +91,18 @@ def _token_exists(path: str | None = None) -> bool:
     return os.path.isfile(_token_path(path))
 
 
+def is_yes(text: str) -> bool:
+    """The one accepted approval answer for every human confirm prompt: y / yes (any case).
+    A bare Enter, "no", "yes please" or anything else declines."""
+    return (text or "").strip().lower() in {"y", "yes"}
+
+
 def request_confirmation(target: str, ttl_seconds: int = DEFAULT_TTL_SECONDS,
                           stdin=None, stdout=None, path: str | None = None) -> bool:
     """Interactive, human-only confirmation flow for a persistent-RCE /
     state-changing action against `target`. Returns True once a fresh
     confirmation token has been written, False if stdin isn't a real
-    terminal or the human declined/mistyped the confirm phrase."""
+    terminal or the human did not answer y/yes."""
     stdin = sys.stdin if stdin is None else stdin
     stdout = sys.stdout if stdout is None else stdout
     token_path = _token_path(path)
@@ -113,8 +120,7 @@ def request_confirmation(target: str, ttl_seconds: int = DEFAULT_TTL_SECONDS,
     print(
         f"About to authorize a persistent OS-shell / state-changing action "
         f"against {target!r}.\n"
-        f"Type the target exactly ({target!r}) to confirm, or anything else "
-        f"to decline: ",
+        "Approve? [y/N]: ",
         file=stdout,
     )
     try:
@@ -122,8 +128,8 @@ def request_confirmation(target: str, ttl_seconds: int = DEFAULT_TTL_SECONDS,
     except (OSError, ValueError):
         return False
 
-    if typed != target:
-        print("Confirmation text did not match -- declined.", file=stdout)
+    if not (is_yes(typed) or typed == target):
+        print("Not approved -- declined.", file=stdout)
         return False
 
     token = {

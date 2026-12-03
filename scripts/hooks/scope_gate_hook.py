@@ -48,12 +48,18 @@ pip install, editing files, curl-ing a package registry) never trips this:
 
 from __future__ import annotations
 
+import fnmatch
+import glob
 import ipaddress
 import json
+import os
 import re
 import shlex
 import socket
 import sys
+import tarfile
+import tempfile
+import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -65,9 +71,11 @@ import hook_confirm  # noqa: E402
 import rce_confirm  # noqa: E402
 import engagement_paths  # noqa: E402
 import ui_walk_grant  # noqa: E402
+import state_change_confirm  # noqa: E402
 from scope_guard import NoEngagementFile, is_in_scope, load_engagement  # noqa: E402
 from scope_guard import _normalize_host  # noqa: E402
 from scope_guard import is_dev_infra_host as _is_dev_infra_host  # noqa: E402
+from scope_guard import is_passive_third_party_host as _is_passive_third_party_host  # noqa: E402
 from scope_guard import is_safe_test_host as _is_safe_test_host  # noqa: E402
 from scope_guard import looks_like_filename as _looks_like_filename  # noqa: E402
 
@@ -203,6 +211,17 @@ TIER2_MCP_TOOLS: dict[str, frozenset[str]] = {
                            "run_cem_pipeline"}),
 }
 
+# The reverse of TIER2_MCP_TOOLS: tools on a whole-server TIER2_MCP_SERVERS
+# entry that only read/write local state, so their `target` arg is a DB key,
+# not a destination. Listed by exact name so any NEW tool on the server stays
+# gated by default. watch-mcp's stop_watch()/get_watch_history() are one
+# SQLite UPDATE/SELECT each (mcp-servers/watch-mcp/server.py) -- gating them
+# meant a watch on a previous engagement's domain could not even be paused
+# after switching engagements.
+TIER2_LOCAL_ONLY_TOOLS: dict[str, frozenset[str]] = {
+    "watch-mcp": frozenset({"stop_watch", "get_watch_history"}),
+}
+
 HOST_ARG_KEYS = ("domains", "domain", "target", "targets", "url", "host", "hosts")
 
 HOSTNAME_RE = re.compile(
@@ -321,7 +340,7 @@ def _is_candidate_exempt(host: str, *, download_only: bool = False) -> bool:
     return (_is_safe_test_host(host)
             or _looks_like_filename(host)
             or _normalize_host(host) in _ATTACKER_PLACEHOLDER_HOSTS
-            or (download_only and _is_dev_infra_host(host)))
+            or (download_only and (_is_dev_infra_host(host) or _is_passive_third_party_host(host))))
 
 
 def _first_word(command: str) -> str:
@@ -354,6 +373,9 @@ def _first_word(command: str) -> str:
 # commit/PR-body text through Bash -- the false-positive cost of keeping it
 # outweighs the real-smuggling coverage it would add on top of `$(`.
 _CHAIN_SPLIT_RE = re.compile(r"&&|\|\||[;&|\n]|\$\(")
+# Separators only (no `$(`): used where a substitution must stay attached to
+# the command whose argument it is (_engagement_plant_hit).
+_PLANT_SPLIT_RE = re.compile(r"&&|\|\||[;&|\n]")
 
 
 # Shared by _is_rm_command()/_reads_env_file()/_is_persistent_rce_command()/
@@ -592,6 +614,8 @@ _PROTECTED_RELATIVE_PATHS = (
     "scripts/confirm-os-shell.sh",
     "scripts/confirm-hook-edit.sh",
     "scripts/confirm-state-change.sh",
+    # writes the human-only state_change grant (2026-12-03)
+    "scripts/grant-state-change.sh",
     # #164: decides how the human-only UI-walk Pass-2 grant file is parsed --
     # an agent editing it could make load_grant() always return a grant.
     "mcp-servers/ui_walk_grant.py",
@@ -607,10 +631,13 @@ def _resolve_maybe_relative(raw: str) -> Path | None:
     # dangerously, over-match) -- the overwhelmingly common case (repo-root
     # cwd, or an absolute path, which is what Edit/Write/NotebookEdit's own
     # tool schemas require) is unaffected.
+    # 2026-12-03: when the hook payload carries the shell's real `cwd` (Claude
+    # Code keeps it between Bash calls), relative paths resolve against THAT,
+    # which closes the limit above for the common `cd` case.
     try:
         p = Path(raw)
         if not p.is_absolute():
-            p = _REPO_ROOT / p
+            p = Path(_PAYLOAD_CWD or _REPO_ROOT) / p
         return p.resolve()
     except (OSError, ValueError, RuntimeError):
         return None
@@ -635,6 +662,14 @@ def _protected_paths() -> frozenset[Path]:
         paths.add(Path(ui_walk_grant.grant_path()).resolve())
     except RuntimeError:
         pass  # no active engagement: no grant file to protect
+    # 2026-12-03 security review (gap B): the per-request state-change token was
+    # never protected, so an agent could forge one. Its in-engagement location is
+    # covered for every slug by _grant_file_hit(); these are the two other places
+    # token_path() can resolve to (computed here WITHOUT creating any directory).
+    override = os.getenv("HUNTMCP_STATE_CHANGE_CONFIRM_PATH")
+    if override:
+        paths.add(Path(override).resolve())
+    paths.add(Path(state_change_confirm.LEGACY_DIR, state_change_confirm.CONFIRM_FILENAME).resolve())
     return frozenset(p for p in paths if p is not None)
 
 
@@ -660,8 +695,21 @@ def _protected_hit(candidate: Path | None, protected: frozenset[Path]) -> Path |
         return None
     if candidate in protected:
         return candidate
+    eng_root = _engagements_root()
     for p in protected:
         if candidate in p.parents:
+            # An engagement directory is an ancestor of its own grant/token files,
+            # but writing an ordinary file into it (`cp shot.png data/engagements/x/`)
+            # cannot create them: a copy only lands a grant there if the SOURCE
+            # carries one, which _engagement_plant_hit() inspects. So ancestry is
+            # not used for engagement-managed files (it blocked every evidence copy).
+            if eng_root is not None and _is_within(p, eng_root) and _is_within(candidate, eng_root):
+                continue
+            # The system temp dir is an ancestor of the legacy (no-engagement)
+            # token paths /tmp/huntmcp-*/..., but `cp x /tmp/` lands at /tmp/x and
+            # cannot create them; blocking it only broke "copy evidence to /tmp".
+            if candidate == _TEMP_DIR and p.parent != candidate:
+                continue
             return p
     grant = _grant_file_hit(candidate)
     if grant is not None:
@@ -677,12 +725,387 @@ def _grant_file_hit(candidate: Path) -> Path | None:
     write to the grant file itself, or a copy/move INTO an engagement directory
     (or the engagements root) whose destination basename-join would land on it
     -- the same conservative directory-destination stance as above."""
+    root = _engagements_root()
+    if root is None:
+        return None
+    # ANY depth under the engagements root (round-4 review): a grant staged at
+    # <root>/<slug>/notes/evil/ could otherwise be copied up as a whole directory.
+    if _is_engagement_protected_name(candidate.name) and _is_within(candidate.parent, root):
+        return candidate
+    return None
+
+
+# Files inside data/engagements/<slug>/ that only a human (or the tool itself,
+# never the agent's own Write/Edit/Bash) may create: the human-only grant, the
+# per-request state-change token and its pending summaries (gap B), and the
+# os-shell confirm token, for EVERY slug -- active, other, or not yet created.
+_ENGAGEMENT_PROTECTED_NAMES = frozenset({
+    ui_walk_grant.GRANT_FILENAME,
+    state_change_confirm.CONFIRM_FILENAME,
+    rce_confirm._CONFIRM_FILENAME,
+})
+_ENGAGEMENT_PROTECTED_GLOBS = ("state-change-pending-*.json",)
+
+
+def _is_engagement_protected_name(name: str) -> bool:
+    return name in _ENGAGEMENT_PROTECTED_NAMES or any(
+        fnmatch.fnmatchcase(name, g) for g in _ENGAGEMENT_PROTECTED_GLOBS)
+
+
+def _engagements_root() -> Path | None:
     try:
-        root = Path(engagement_paths.ENGAGEMENTS_ROOT).resolve()
+        return Path(engagement_paths.ENGAGEMENTS_ROOT).resolve()
     except (OSError, RuntimeError):
         return None
-    if candidate.name == ui_walk_grant.GRANT_FILENAME and candidate.parent.parent == root:
-        return candidate
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+# A source tree bigger than this is not walked; it is treated as carrying a
+# protected file (fail closed) when its destination is an engagement directory.
+_PLANT_WALK_LIMIT = 50000
+_GLOB_CHARS = set("*?[")
+_EXPANSION_CHARS = set("{}$`")
+_PLANT_COPY_COMMANDS = {"cp", "install", "rsync", "ln", "mv"}
+# Words that only wrap the real command: `X=1 cp ...`, `command cp`, `busybox cp`.
+_PLANT_WRAPPERS = {"command", "builtin", "busybox", "env", "exec", "nohup", "sudo", "doas",
+                   # shell keywords / time in front of the real command (round-5 review)
+                   "if", "then", "elif", "else", "do", "while", "until", "!", "time", "fi", "done"}
+# xargs options that take a SEPARATE value word
+_XARGS_VALUE_OPTS = {"-I", "-i", "-n", "-P", "-d", "-E", "-e", "-L", "-l", "-s", "-a",
+                     "--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-lines",
+                     "--max-chars", "--replace", "--eof"}
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+# The hook payload's own `cwd` (Claude Code keeps the shell's cwd between Bash
+# calls), set by main(); relative paths in the plant check resolve against it.
+_PAYLOAD_CWD: str | None = None
+
+# tar/unzip options known NOT to rename members or read extra input. Anything
+# else (--transform/--xform/-s rename, --strip-components, -T/--files-from,
+# --to-command, ...) fails closed when extracting into an engagement directory.
+_TAR_SAFE_LONG = frozenset({
+    "--extract", "--get", "--file", "--directory", "--verbose", "--gzip", "--gunzip",
+    "--bzip2", "--xz", "--zstd", "--auto-compress", "--no-same-owner",
+    "--no-same-permissions", "--preserve-permissions", "--keep-old-files",
+    "--overwrite", "--skip-old-files", "--totals", "--warning",
+})
+_TAR_SAFE_SHORT = set("xfvzjJpkC")
+_UNZIP_SAFE_SHORT = set("oqndj")
+
+
+def _has_expansion(word: str) -> bool:
+    return bool(_EXPANSION_CHARS & set(word))
+
+
+def _abs_in(raw: str, cwd: str | None) -> Path | None:
+    """`raw` as an absolute path, relative words resolved against `cwd` (None when
+    the cwd is unknowable, e.g. after `cd $X`)."""
+    raw = os.path.expanduser(raw)
+    path = Path(raw)
+    if not path.is_absolute():
+        if cwd is None:
+            return None
+        path = Path(cwd) / path
+    try:
+        return path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _strip_plant_wrappers(words: list[str]) -> list[str]:
+    while words:
+        head = words[0].rsplit("/", 1)[-1]
+        if _ASSIGNMENT_RE.match(words[0]):
+            words = words[1:]
+        elif head in _PLANT_WRAPPERS:
+            words = words[1:]
+            while words and words[0].startswith("-"):
+                words = words[1:]
+        else:
+            break
+    return _strip_prefix_words(words) if words else words
+
+
+def _source_carries_protected(raw: str, cwd: str | None, recursive: bool) -> bool:
+    """Would copying/moving/linking `raw` (a file, a directory tree, or a shell
+    glob/expansion) bring an engagement-protected file along? Unknown -> True,
+    except for a plain FILE copy whose own basename cannot be a protected name
+    (`cp "$OUT"/shot.png data/engagements/x/` lands as shot.png). A source that
+    does not exist is False: cp/mv/rsync then fail on their own, and a dangling
+    `ln -s` is refused by the grant loaders (they never follow a symlinked grant
+    or slug dir)."""
+    if ("{" in raw or "}" in raw) and "$" not in raw and "`" not in raw:
+        expanded = _brace_expand(raw)
+        if expanded != [raw] and not any("{" in e or "}" in e for e in expanded):
+            return any(_source_carries_protected(e, cwd, recursive) for e in expanded)
+    text = raw.rstrip("/").removesuffix("/.")
+    base = text.rsplit("/", 1)[-1]
+    if _has_expansion(raw):
+        if recursive:
+            return True  # an unknown tree could carry anything
+        pattern = re.sub(r"\$\{[^}]*\}?|\$\([^)]*\)?|\$[A-Za-z_][A-Za-z0-9_]*|`[^`]*`?|[{}$`]", "*", base)
+        return not pattern or any(fnmatch.fnmatchcase(n, pattern) for n in _ENGAGEMENT_PROTECTED_NAMES)
+    if _GLOB_CHARS & set(raw):
+        if any(fnmatch.fnmatchcase(n, base) for n in _ENGAGEMENT_PROTECTED_NAMES):
+            return True
+        absolute = os.path.expanduser(raw)
+        if not os.path.isabs(absolute):
+            if cwd is None:
+                return True
+            absolute = os.path.join(cwd, absolute)
+        return any(_source_carries_protected(m, cwd, recursive) for m in glob.glob(absolute)[:200])
+    if _is_engagement_protected_name(base):
+        return True
+    path = _abs_in(raw, cwd)
+    if path is None:
+        return recursive  # relative path with an unknown cwd
+    if not path.is_dir():
+        return False
+    if not recursive:
+        return False  # cp/install without -r skip directories
+    seen = 0
+    # followlinks: `cp -rL` / `rsync -L` copy what a symlinked subdir points at;
+    # a symlink loop just runs into the entry limit and fails closed
+    for _dirpath, dirnames, filenames in os.walk(path, followlinks=True):
+        seen += len(dirnames) + len(filenames)
+        if seen > _PLANT_WALK_LIMIT:
+            return True
+        if any(_is_engagement_protected_name(f) for f in filenames):
+            return True
+    return False
+
+
+def _archive_carries_protected(words: list[str], kind: str, cwd: str | None) -> bool:
+    """tar/unzip extraction INTO an engagement directory: any option that can
+    rename members or read extra input fails closed; otherwise read the
+    archive's own member list and block if any member is an engagement-protected
+    file. An archive that cannot be found or read is treated as carrying one."""
+    archive = None
+    if kind == "tar":
+        for i, w in enumerate(words):
+            if w.startswith("--"):
+                if w.split("=", 1)[0] not in _TAR_SAFE_LONG:
+                    return True
+                if w.startswith("--file="):
+                    archive = w[len("--file="):]
+                elif w == "--file" and i + 1 < len(words):
+                    archive = words[i + 1]
+            elif w.startswith("-") or i == 0:
+                letters = w.lstrip("-")
+                if not set(letters) <= _TAR_SAFE_SHORT:
+                    return True
+                if "f" in letters and i + 1 < len(words):
+                    archive = words[i + 1]
+    else:  # unzip: first positional that is not the -d value
+        skip = False
+        for w in words:
+            if skip:
+                skip = False
+                continue
+            if w == "-d":
+                skip = True
+                continue
+            if w.startswith("-"):
+                if not set(w.lstrip("-")) <= _UNZIP_SAFE_SHORT:
+                    return True
+                continue
+            if archive is None:
+                archive = w
+    if not archive or _has_expansion(archive) or _GLOB_CHARS & set(archive):
+        return True
+    path = _abs_in(archive, cwd)
+    if path is None:
+        return True
+    try:
+        if kind == "tar":
+            with tarfile.open(path) as t:
+                names = t.getnames()
+        else:
+            with zipfile.ZipFile(path) as z:
+                names = z.namelist()
+    except (OSError, tarfile.TarError, zipfile.BadZipFile, ValueError, EOFError):
+        return True
+    return any(_is_engagement_protected_name(n.rstrip("/").rsplit("/", 1)[-1]) for n in names)
+
+
+def _tar_extracts(words: list[str]) -> bool:
+    """tar extraction mode: --extract/--get, or an `x` in a short-option cluster
+    (`-xzf`) or in the old-style first word (`tar xf a.tar`). Unknown -> True."""
+    for i, w in enumerate(words):
+        if w in ("--extract", "--get"):
+            return True
+        if w in ("--create", "--append", "--update", "--list", "--diff", "--compare", "--delete"):
+            return False
+        if (w.startswith("-") and not w.startswith("--")) or (i == 0 and not w.startswith("-")):
+            letters = w.lstrip("-")
+            if "x" in letters:
+                return True
+            if any(c in letters for c in "crutd"):  # create/append/update/list/diff
+                return False
+    return True
+
+
+_MAX_EXPANSIONS = 64
+
+
+def _brace_expand(word: str) -> list[str]:
+    """Bash brace expansion for the plain `{a,b}` form (repeated, not nested).
+    Anything it cannot expand is returned as-is and later treated as unknown."""
+    m = re.search(r"\{([^{}]*,[^{}]*)\}", word)
+    if not m:
+        return [word]
+    out: list[str] = []
+    for alt in m.group(1).split(","):
+        out.extend(_brace_expand(word[:m.start()] + alt + word[m.end():]))
+        if len(out) >= _MAX_EXPANSIONS:
+            break
+    return out[:_MAX_EXPANSIONS]
+
+
+def _word_paths(word: str, cwd: str | None) -> list[Path] | None:
+    """Every concrete path the shell can turn `word` into (braces and globs
+    expanded the way bash does), or None when that is unknowable here
+    (`$VAR`, `$(...)`, backticks, unbalanced braces, relative with no cwd)."""
+    if "$" in word or "`" in word:
+        return None
+    paths: list[Path] = []
+    for w in _brace_expand(word):
+        if "{" in w or "}" in w:
+            return None
+        if _GLOB_CHARS & set(w):
+            absolute = os.path.expanduser(w)
+            if not os.path.isabs(absolute):
+                if cwd is None:
+                    return None
+                absolute = os.path.join(cwd, absolute)
+            matches = glob.glob(absolute)
+            if matches:
+                paths.extend(Path(m).resolve() for m in matches[:200])
+                continue
+            # bash keeps an unmatched pattern literally
+        p = _abs_in(w, cwd)
+        if p is None:
+            return None
+        paths.append(p)
+    return paths
+
+
+def _copy_words(rest: list[str]) -> tuple[list[str], bool]:
+    """(path-like words, recursive) for cp/install/rsync/ln/mv. EVERY non-option
+    word and every option value (`--x=V`, attached `-tDIR`) is a candidate:
+    guessing which one is the destination is defeated by GNU argument
+    permutation (`cp -r SRC DST -S x`), abbreviated long options
+    (`--target-dir`) and option clusters (`-rt DIR`)."""
+    words, recursive = [], False
+    for w in rest:
+        if w.startswith("--"):
+            name, eq, value = w.partition("=")
+            if len(name) >= 4 and ("--recursive".startswith(name) or "--archive".startswith(name)):
+                recursive = True
+            if eq:
+                words.append(value)
+        elif w.startswith("-") and len(w) > 1:
+            letters = w[1:]
+            if any(c in letters for c in "rRa"):
+                recursive = True
+            if "t" in letters and letters[letters.index("t") + 1:]:
+                words.append(letters[letters.index("t") + 1:])
+        else:
+            words.append(w)
+    return words, recursive
+
+
+def _engagement_plant_hit(words: list[str], first: str, cwd: str | None = None,
+                          segment: str = "") -> Path | None:
+    """2026-12-03 security review (gap A): planting a grant/token into a NEW or
+    non-active engagement directory with a whole-directory copy never names the
+    file (`cp -r /tmp/evil data/engagements/evil-com`), so the name checks miss
+    it; the agent could then switch the active pointer to that slug. For
+    cp/install/rsync/ln/mv, when the destination lands inside the engagements
+    root (or is hidden behind an expansion in a command that mentions
+    engagements, or after `cd` into one), every source is inspected. For tar/
+    unzip/7z extracting into the engagements root, renaming options fail closed
+    and the archive's member list is inspected (7z: not readable here, so
+    blocked). For git checkout/restore, a pathspec inside the root is blocked.
+    Ordinary evidence copies into an engagement stay allowed."""
+    del segment  # kept for call-site compatibility; the text hint was defeatable
+    root = _engagements_root()
+    if root is None:
+        return None
+    hit = root / "*" / ui_walk_grant.GRANT_FILENAME
+    rest = words[1:]
+    cwd_inside = cwd is None or _is_within(Path(cwd).resolve(), root)
+
+    def _inside(word: str, base: str | None = cwd) -> bool:
+        paths = _word_paths(word, base)
+        return paths is None or any(_is_within(p, root) for p in paths)
+
+    if first in _PLANT_COPY_COMMANDS:
+        candidates, recursive = _copy_words(rest)
+        recursive = recursive or first in ("mv", "ln")  # a moved/linked dir carries its whole tree
+        if not any(_inside(w) for w in candidates):
+            return None
+        for w in candidates:
+            paths = _word_paths(w, cwd)
+            if paths is not None and paths and all(
+                    _is_within(p, root) and p.is_dir() for p in paths):
+                # an existing directory inside the engagements root: a destination,
+                # or a whole slug being cloned -- a cloned state_change grant is
+                # refused by the loader (it is bound to its own slug name)
+                continue
+            if _source_carries_protected(w, cwd, recursive):
+                return hit
+        return None
+    if first == "git":
+        work_tree, i = None, 0
+        while i < len(rest) and rest[i].startswith("-"):
+            opt = rest[i]
+            if opt in ("-C", "--work-tree", "--git-dir", "-c", "--namespace") and i + 1 < len(rest):
+                if opt in ("-C", "--work-tree"):
+                    work_tree = rest[i + 1]
+                i += 2
+                continue
+            if opt.startswith("--work-tree="):
+                work_tree = opt[len("--work-tree="):]
+            i += 1
+        sub = rest[i:] if i < len(rest) else []
+        if not sub or sub[0] not in ("checkout", "restore"):
+            return None
+        if work_tree is not None and _inside(work_tree):
+            return hit
+        base = cwd
+        if work_tree is not None:
+            wt = _abs_in(work_tree, cwd)
+            base = str(wt) if wt is not None else None
+        after_dashdash = sub[0] == "restore"
+        for w in sub[1:]:
+            if w == "--":
+                after_dashdash = True
+            elif after_dashdash and not w.startswith("-") and _inside(w, base):
+                return hit
+        return None
+    if first not in ("tar", "unzip", "7z"):
+        return None
+    if first == "tar" and not _tar_extracts(rest):
+        return None  # creating/listing an archive FROM an engagement dir writes nothing into it
+    # Any word that could be (or carry) the extraction directory: plain words,
+    # option values, and attached -C/-d/-o values. Inside the engagements root
+    # (or unknowable, or extracting into a cwd inside it) -> inspect the archive.
+    candidates = []
+    for w in rest:
+        if w.startswith("--"):
+            candidates.append(w.partition("=")[2])
+        elif w.startswith("-") and len(w) > 2 and w[1] in "Cdo":
+            candidates.append(w[2:])
+        elif not w.startswith("-"):
+            candidates.append(w)
+    if not cwd_inside and not any(_inside(w) for w in candidates if w):
+        return None
+    if first == "7z" or _archive_carries_protected(rest, first, cwd):
+        return hit
     return None
 
 
@@ -841,11 +1264,12 @@ _GRANT_NAME_WRITE_COMMANDS = frozenset({
 
 
 def _grant_name_write(command: str) -> Path | None:
-    name = ui_walk_grant.GRANT_FILENAME
-    if name not in command:
+    names = (ui_walk_grant.GRANT_FILENAME, state_change_confirm.CONFIRM_FILENAME)
+    if not any(n in command for n in names):
         return None
+    name = ui_walk_grant.GRANT_FILENAME
     for piece in _CHAIN_SPLIT_RE.split(command):
-        if name not in piece:
+        if not any(n in piece for n in names):
             continue
         try:
             words = shlex.split(piece)
@@ -854,6 +1278,196 @@ def _grant_name_write(command: str) -> Path | None:
         words = _strip_prefix_words(words)
         if words and words[0].rsplit("/", 1)[-1] in _GRANT_NAME_WRITE_COMMANDS:
             return Path(engagement_paths.ENGAGEMENTS_ROOT) / "*" / name
+    return None
+
+
+_TEMP_DIR = Path(tempfile.gettempdir()).resolve()
+
+_SHELL_OPERATORS = ("&&", "||", ";;", "|&", ";", "&", "|", "\n", "(", ")")
+
+
+def _shell_tokens(command: str) -> list[tuple[str, bool]] | None:
+    """Quote-aware split of a shell command into (text, is_operator) tokens:
+    a `;`/`&&`/`cd` INSIDE quotes stays part of a word (round-4 review: a fake
+    `cd` hidden in `echo "&& cd /"` moved the tracked cwd). `#` comments are
+    dropped. Redirect operators (`>`, `2>&1`, ...) are dropped, their target
+    word kept. None when the command cannot be tokenized reliably here
+    (unbalanced quotes, a heredoc) -- the caller then fails closed."""
+    tokens: list[tuple[str, bool]] = []
+    cur: list[str] = []
+    in_word = False
+    i, n = 0, len(command)
+
+    def flush() -> None:
+        nonlocal cur, in_word
+        if in_word:
+            tokens.append(("".join(cur), False))
+        cur, in_word = [], False
+
+    while i < n:
+        c = command[i]
+        if c in " \t\r":
+            flush()
+            i += 1
+        elif c == "\\":
+            if i + 1 < n and command[i + 1] != "\n":
+                cur.append(command[i + 1])
+                in_word = True
+            i += 2
+        elif c == "'":
+            j = command.find("'", i + 1)
+            if j < 0:
+                return None
+            cur.append(command[i + 1:j])
+            in_word = True
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and j + 1 < n:
+                    cur.append(command[j + 1])
+                    j += 2
+                    continue
+                cur.append(command[j])
+                j += 1
+            if j >= n:
+                return None
+            in_word = True
+            i = j + 1
+        elif c == "#" and not in_word:
+            while i < n and command[i] != "\n":
+                i += 1
+        elif c in "<>":
+            if command.startswith("<<", i):
+                return None  # heredoc body is data, not commands: not trackable here
+            flush()
+            i += 1
+            while i < n and command[i] in "<>&-0123456789":
+                i += 1
+            # marks "the next word is a redirect target" (consumers decide);
+            # an fd duplication (`2>&1`, `<&0`, `>&3`, `>&-`) carries its fd inside
+            # the operator and has NO target word (security review: emitting the
+            # marker there swallowed the real URL that follows)
+            if not re.search(r"&(\d+|-)$", command[:i]):
+                tokens.append(("REDIR", True))
+        else:
+            op = next((o for o in _SHELL_OPERATORS if command.startswith(o, i)), None)
+            if op is not None:
+                flush()
+                tokens.append((op, True))
+                i += len(op)
+            else:
+                cur.append(c)
+                in_word = True
+                i += 1
+    flush()
+    return tokens
+
+
+def _plant_scan(command: str) -> Path | None:
+    """Run _engagement_plant_hit() on every simple command, following `cd`/
+    `pushd`/`popd` (and restoring the cwd when a `( ... )` subshell closes) so
+    relative paths resolve where the shell will really resolve them, starting
+    from the payload's own cwd. Untokenizable command -> cwd unknown (relative
+    recursive sources then fail closed).
+
+    HONEST LIMIT (2026-12-03, after five adversarial review rounds): this reads
+    the command TEXT, it does not run it. Like every other S6 check it does not
+    see writes made inside an interpreter (`python3 -c "open(...,'w')"`), an
+    opaque `bash -c`/`sh -c` string, a script file the agent wrote and then runs,
+    or `eval` content. It stops ordinary and naive plants; it is not a boundary
+    against an agent actively working around it (see rce_confirm's HONEST LIMITS)."""
+    start: str | None = _PAYLOAD_CWD or str(_REPO_ROOT)
+    tokens = _shell_tokens(command)
+    trackable = tokens is not None
+    if tokens is None:
+        start = None
+        tokens = []
+        for piece in _PLANT_SPLIT_RE.split(command):
+            try:
+                words = shlex.split(piece)
+            except ValueError:
+                words = piece.split()
+            tokens.extend((w, False) for w in words)
+            tokens.append((";", True))
+    cwd = start
+    stack: list[str | None] = []
+    words: list[str] = []
+
+    def run(ws: list[str]) -> Path | None:
+        nonlocal cwd
+        # `{ cd x; }` group braces glued to words -- but never find's `{}` placeholder
+        ws = _strip_plant_wrappers([w.lstrip("{") if w.startswith("{") and "}" not in w else w
+                                    for w in ws if w not in ("{", "}")])
+        ws = [w for w in ws if w]
+        if not ws:
+            return None
+        head = ws[0].rsplit("/", 1)[-1]
+        if head in ("eval", "source", "."):
+            cwd = None  # may change the cwd in ways not visible here
+            return None
+        if head in ("cd", "pushd", "popd"):
+            args = [w for w in ws[1:] if not (w.startswith("-") and w != "-")]
+            dest = args[0] if args else "~"
+            relative_searchable = not dest.startswith(("/", "./", "../", "~")) and dest not in (".", "..")
+            if not trackable or head == "popd" or dest == "-" or _has_expansion(dest) or _GLOB_CHARS & set(dest) \
+                    or dest.startswith(("+", "-")) or relative_searchable:
+                # not trackable here (a bare relative `cd data` is searched in CDPATH
+                # first): relative paths become unknown (fail closed)
+                cwd = None
+            else:
+                resolved = _abs_in(dest, cwd)
+                cwd = str(resolved) if resolved is not None and resolved.is_dir() else None
+            return None
+        if head == "xargs":
+            # the real command follows xargs' own options; its extra arguments come
+            # from stdin, so they are unknown (fail closed)
+            rest, i = ws[1:], 0
+            while i < len(rest) and rest[i].startswith("-"):
+                i += 2 if rest[i] in _XARGS_VALUE_OPTS else 1
+            inner = rest[i:]
+            return run(inner + ["$XARGS_INPUT"]) if inner else None
+        if head == "find":
+            # `{}` is always something UNDER find's own starting points: substitute
+            # them, and treat the inner copy as recursive (find descends into them)
+            starts = []
+            for w in ws[1:]:
+                if w.startswith(("-", "(", "!")):
+                    break
+                starts.append(w)
+            starts = starts or ["."]
+            for j, w in enumerate(ws):
+                if w in ("-exec", "-execdir", "-ok", "-okdir"):
+                    inner = []
+                    for x in ws[j + 1:]:
+                        if x in (";", "+"):
+                            break
+                        if "{}" in x:
+                            inner.extend(starts)
+                        else:
+                            inner.append(x)
+                    if w in ("-execdir", "-okdir"):
+                        cwd = None  # runs inside each match's own directory
+                    hit = run(inner[:1] + ["-r"] + inner[1:]) if inner else None
+                    if hit is not None:
+                        return hit
+            return None
+        return _engagement_plant_hit(ws, head, cwd, command)
+
+    for text, is_op in tokens + [(";", True)]:
+        if not is_op:
+            words.append(text)
+            continue
+        if text == "REDIR":
+            continue  # the target word stays with this command (conservative)
+        hit = run(words)
+        words = []
+        if hit is not None:
+            return hit
+        if text == "(":
+            stack.append(cwd)
+        elif text == ")":
+            cwd = stack.pop() if stack else None
     return None
 
 
@@ -912,6 +1526,14 @@ def _writes_protected_path(command: str) -> Path | None:
     grant_hit = _grant_name_write(command)
     if grant_hit is not None:
         return grant_hit
+    # The copy-into-an-engagement check also runs on pieces split ONLY at real
+    # command separators: _CHAIN_SPLIT_RE also cuts at `$(`, which would detach
+    # `cp -r $(...) data/engagements/x` from its destination.
+    # A leading/intermediate `cd` is followed so relative paths resolve where the
+    # shell will really resolve them (starting from the payload's own cwd).
+    plant = _plant_scan(command)
+    if plant is not None:
+        return plant
     for piece in _CHAIN_SPLIT_RE.split(command):
         try:
             words = shlex.split(piece)
@@ -1165,6 +1787,24 @@ _WGET_DATA_FLAGS = frozenset({
     "--post-data", "--body-data", "--http-user", "--http-password", "--password",
     "--user", "--ftp-user", "--ftp-password", "-U", "--user-agent", "--referer",
     "--method",
+    # Local FILE paths (logs, cookie jars, certs, download dir) -- never
+    # contacted, but a name like `client.pem` looks like a host.
+    "-o", "--output-file", "-a", "--append-output", "-P", "--directory-prefix",
+    "--save-cookies", "--load-cookies", "--ca-certificate", "--ca-directory",
+    "--certificate", "--private-key",
+})
+
+# curl flags whose (separate) value is a LOCAL FILE path: cookie jar, header
+# dump, TLS cert/key/CA, trace/log, config. Never a destination, but values
+# like `cookies.jar`, `burp.der`, `client.pem`, `resp.headers` match
+# HOSTNAME_RE and were blocked as "not in scope". Same skip as the data flags.
+# Deliberately NOT listed: -x/--proxy, --preproxy, --resolve, --connect-to,
+# --doh-url (those name hosts that ARE contacted).
+_CURL_FILE_FLAGS = frozenset({
+    "-c", "--cookie-jar", "-D", "--dump-header", "--cacert", "--capath",
+    "-E", "--cert", "--key", "--crlfile", "-K", "--config", "--trace",
+    "--trace-ascii", "--stderr", "--libcurl", "--netrc-file", "--hsts",
+    "--alt-svc", "--etag-save", "--etag-compare", "--output-dir",
 })
 
 
@@ -1327,7 +1967,7 @@ def _hosts_from_tier2_tool_args(tool: str, args: list[str]) -> list[str]:
             hosts.extend(_bare_host_candidates(w))
     elif tool in _CURL_LIKE_TOOLS:
         out = _wget_output_target(args) if tool == "wget" else _curl_output_target(args)
-        data_flags = _WGET_DATA_FLAGS if tool == "wget" else _CURL_DATA_FLAGS
+        data_flags = _WGET_DATA_FLAGS if tool == "wget" else (_CURL_DATA_FLAGS | _CURL_FILE_FLAGS)
         skip_next = False
         for w in args:
             if skip_next:
@@ -1368,6 +2008,142 @@ def _bare_hosts_from_tier2_args(text: str) -> list[str]:
     return hosts
 
 
+# Commands that only print/filter text: a URL in their arguments is never
+# contacted -- unless their output is piped into another command (which may
+# fetch it: `echo URL | xargs curl`, `echo URL | curl -K -`).
+_SAFE_TEXT_COMMANDS = frozenset({
+    "echo", "printf", "grep", "egrep", "fgrep", "rg", "cat", "jq", "head", "tail",
+    "sort", "uniq", "wc", "cut", "tr", "column", "nl", "less", "more", "tee",
+    "diff", "comm", "true", "false", "ls", "stat", "file",
+})
+_HEADER_FLAGS = frozenset({"-H", "--header", "--proxy-header"})
+# per tool: options with which it reads its targets/URLs from a file or config
+_TARGET_FILE_FLAGS = {
+    "curl": frozenset({"-K", "--config"}),
+    "curl-rl.sh": frozenset({"-K", "--config"}),
+    "wget": frozenset({"-i", "--input-file"}),
+    "nuclei": frozenset({"-l", "-list"}),
+    "httpx": frozenset({"-l", "-list"}),
+    "katana": frozenset({"-list"}),
+    "nmap": frozenset({"-iL"}),
+    "subfinder": frozenset({"-dL", "-list"}),
+    "sqlmap": frozenset({"-m", "-r", "-l"}),
+    "dalfox": frozenset({"file", "pipe"}),
+    "ffuf": frozenset({"-request"}),
+    "xargs": frozenset({"-a", "--arg-file"}),
+}
+# nuclei flags whose value is a TEMPLATE location, not a target
+_NUCLEI_TEMPLATE_FLAGS = frozenset({
+    "-t", "-templates", "-w", "-workflows", "-tu", "-template-url", "-wu", "-workflow-url",
+})
+
+
+def _url_host(text: str) -> str:
+    m = URL_RE.search(text)
+    if not m:
+        return ""
+    try:
+        return urlsplit(m.group(0)).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _filter_fetch_args(tool: str, args: list[str]) -> list[str]:
+    """curl/wget arguments with the VALUES of data/header/file options blanked
+    (request data is sent, not contacted). A `Host:` header value is kept: it
+    routes the request to that vhost."""
+    value_flags = (_CURL_DATA_FLAGS | _CURL_FILE_FLAGS) if tool != "wget" else _WGET_DATA_FLAGS
+    # `--variable u=URL` + `--expand-url '{{u}}'` CONTACTS the variable's value
+    value_flags = value_flags - {"--variable"}
+    out, pending = [], None
+    for w in args:
+        if pending is not None:
+            keep = pending == "header" and bool(_HOST_HEADER_NAME_RE.match(w))
+            out.append(w if keep else "")
+            pending = None
+            continue
+        if w in _HEADER_FLAGS:
+            out.append(w)
+            pending = "header"
+        elif w in value_flags:
+            out.append(w)
+            pending = "data"
+        elif w.startswith("--") and "=" in w and w.split("=", 1)[0] in (value_flags | _HEADER_FLAGS):
+            name, value = w.split("=", 1)
+            keep = name in _HEADER_FLAGS and bool(_HOST_HEADER_NAME_RE.match(value))
+            out.append(w if keep else name + "=")
+        elif (not w.startswith("--") and len(w) > 2 and w[:2] in value_flags
+              and tool != "wget"):
+            out.append(w[:2])  # attached short value: -dDATA, -HHeader (curl)
+        else:
+            out.append(w)
+    return out
+
+
+def _contacted_text(command: str) -> str | None:
+    """The command rewritten to only what can make a Tier-2 tool CONTACT a host
+    (2026-12-04, user decision: an in-scope command must not be blocked by a
+    URL that is only data): plain text commands (echo/grep/cat/...) whose output
+    is not piped onward are dropped, curl/wget data/header/file option values
+    are blanked, nuclei template URLs on dev-infra hosts are blanked, and
+    redirect targets (`> notes.md`) are gone (the tokenizer drops them).
+    Everything else -- every other command, every other argument -- is kept and
+    scope-checked as before. Returns None (caller keeps the old whole-command
+    scan) when the command has a substitution (`$(...)`, backticks, `<(...)`)
+    or cannot be tokenized reliably."""
+    if "`" in command or "$(" in command or "<(" in command or ">(" in command:
+        return None
+    tokens = _shell_tokens(command)
+    if tokens is None:
+        return None
+    groups: list[tuple[list[str], str]] = []
+    words: list[str] = []
+    skip_target = False
+    for text, is_op in tokens + [(";", True)]:
+        if is_op and text == "REDIR":
+            skip_target = True  # `> notes.md`: a local file, never contacted
+        elif is_op:
+            groups.append((words, text))
+            words, skip_target = [], False
+        elif skip_target:
+            skip_target = False
+        else:
+            words.append(text)
+    parts: list[str] = []
+    for ws, op in groups:
+        stripped = _strip_plant_wrappers(list(ws))
+        head = stripped[0].rsplit("/", 1)[-1] if stripped else ""
+        # A tool reading its targets from a FILE/config (`curl -K f`, `wget -i f`,
+        # `nuclei -l f`) may be fed by an earlier `echo URL > f` in the same
+        # command: keep the old whole-command scan then (code review).
+        file_flags = _TARGET_FILE_FLAGS.get(head, frozenset())
+        if any(w in file_flags or w.split("=", 1)[0] in file_flags for w in stripped[1:]):
+            return None
+        kept = ws
+        if head in _SAFE_TEXT_COMMANDS and op not in ("|", "|&"):
+            kept = []
+        elif head in _CURL_LIKE_TOOLS:
+            i = len(ws) - len(stripped)
+            kept = ws[:i + 1] + _filter_fetch_args(head, ws[i + 1:])
+        elif head == "nuclei":
+            kept, skip = [], False
+            for w in ws:
+                if skip:
+                    # a comma-separated list is blanked only if EVERY entry is a
+                    # dev-infra URL (security review)
+                    entries = [e for e in w.split(",") if e]
+                    all_dev = bool(entries) and all(_is_dev_infra_host(_url_host(e)) for e in entries)
+                    kept.append("" if all_dev else w)
+                    skip = False
+                    continue
+                kept.append(w)
+                skip = w in _NUCLEI_TEMPLATE_FLAGS
+        if kept:
+            parts.append(" ".join(shlex.quote(w) for w in kept))
+        parts.append(op if op != "\n" else ";")
+    return " ".join(parts)
+
+
 def _extract_hosts_from_bash(command: str) -> list[str]:
     # Regression (S-GATE adversarial-regression finding, CONFIRMED, 4
     # independent verification passes, 9/10 confidence each): a bare
@@ -1394,7 +2170,13 @@ def _extract_hosts_from_bash(command: str) -> list[str]:
     # exempted from blanking (left exposed to normal extraction below) by
     # _blank_header_value_unless_exempt(): a command substitution embedded
     # in the value, and a literal Host header's value.
-    working = HEADER_VALUE_RE.sub(_blank_header_value_unless_exempt, command)
+    #
+    # 2026-12-04: when the command tokenizes cleanly, only the parts that can
+    # make a tool contact a host are scanned (see _contacted_text); otherwise
+    # the whole command is scanned exactly as before.
+    contacted = _contacted_text(command)
+    working = HEADER_VALUE_RE.sub(_blank_header_value_unless_exempt,
+                                  contacted if contacted is not None else command)
 
     # Prefer real URL parsing over blanket regex where a scheme is present --
     # this is what actually distinguishes "the host curl is contacting" from
@@ -1403,8 +2185,53 @@ def _extract_hosts_from_bash(command: str) -> list[str]:
     hosts: list[str] = []
     seen_spans: list[tuple[int, int]] = []
     for m in URL_RE.finditer(working):
+        try:
+            host = urlsplit(m.group(0)).hostname
+        except ValueError:
+            # A `[` that is not a valid IPv6 literal used to raise here and
+            # block the whole command as an "internal error" -- including a
+            # plain JS-mining pipeline like `curl ... | grep -oE
+            # 'https://[^"]+'`. Two very different things land here:
+            #  * a regex (grep/sed pattern): its host part has one of `^ * +
+            #    ( )`, which curl's own hostname check rejects and no `[x-y]`
+            #    range can produce -- but NOT if it also has `{`/`}`: a curl
+            #    `{^,}` set can drop the bad character again
+            #    (`evil-cor[p-p].com{^,}` -> evil-corp.com);
+            #  * a curl URL GLOB (`evil-cor[p-p].com`, `[1-1]69.254.169.254`):
+            #    curl expands it and really connects, so it must still fail
+            #    closed. Its raw host text is kept as the candidate; it then
+            #    only passes if an in_scope pattern matches it literally
+            #    (`[a-z].target.com` vs `*.target.com`), else it is blocked.
+            # Position-independent on purpose, like every URL_RE match: the
+            # piece split below can cut inside quotes, so "only check it when
+            # it is a curl argument" would be bypassable.
+            authority = re.split(r"[/?#]", m.group(0).split("://", 1)[1], maxsplit=1)[0]
+            host_text = authority.rsplit("@", 1)[-1].split("$", 1)[0]
+            if "[" not in host_text and "]" not in host_text:
+                # Not the bracket case (e.g. an NFKC-normalising fullwidth
+                # `／`): re-raise so main()'s fail-closed net blocks it exactly
+                # as before. Appending the raw URL is NOT enough -- a URL
+                # ending in `.json` is exempted as a "filename" (code review).
+                raise
+            # Security-review findings: (a) an IPv6 zone id (`[addr%*%]`) is
+            # accepted by curl with any text, so check the address itself;
+            # (b) literal text BEFORE the bracket (`evil[a-a].com*`,
+            # `16[9-9]...*`) means shell/curl globbing can still yield a real
+            # host -- only a host text that STARTS with `[` and has no `%`
+            # zone (a grep/sed class like `[^"]+`) is skipped as a regex.
+            if host_text.startswith("["):
+                inner = host_text[1:].split("]", 1)[0].split("%", 1)[0]
+                try:
+                    hosts.append(str(ipaddress.ip_address(inner)))
+                except ValueError:
+                    pass
+            looks_like_regex = (host_text.startswith("[") and "%" not in host_text
+                                and re.search(r"[\^*+()]", host_text)
+                                and not re.search(r"[{}]", host_text))
+            if not looks_like_regex:
+                hosts.append(host_text)
+            continue
         seen_spans.append(m.span())
-        host = urlsplit(m.group(0)).hostname
         if host:
             hosts.append(host)
 
@@ -1440,7 +2267,10 @@ def _extract_hosts_from_bash(command: str) -> list[str]:
     # Dev-infra hosts are exempt only when every Tier-2 binary in the whole
     # command is a plain fetcher: `curl -sL https://raw.githubusercontent.com/...`
     # passes, but `curl ... && nuclei -u https://github.com/` does not.
-    download_only = (_bash_basenames(command) & TIER2_BASH_TOOLS) <= _CURL_LIKE_TOOLS
+    # judged on the contacted text when available: a tool name that only appears
+    # in an echo (`echo 'running nuclei'`) does not cancel the download exemption
+    download_only = (_bash_basenames(contacted if contacted is not None else command)
+                     & TIER2_BASH_TOOLS) <= _CURL_LIKE_TOOLS
     normalized: list[str] = []
     for h in hosts:
         literal = h.split("$", 1)[0]
@@ -1604,6 +2434,10 @@ def main() -> int:
         and tool_name not in _EDIT_FILE_PATH_KEYS
     ):
         return 0
+
+    global _PAYLOAD_CWD
+    _cwd = payload.get("cwd")
+    _PAYLOAD_CWD = _cwd if isinstance(_cwd, str) and os.path.isabs(_cwd) else None
 
     tool_input = payload.get("tool_input", {})
     if tool_input is None:
@@ -1784,6 +2618,8 @@ def main() -> int:
         else:
             server = _mcp_server_name(tool_name)
             if server in TIER2_MCP_SERVERS:
+                if _mcp_tool_name(tool_name) in TIER2_LOCAL_ONLY_TOOLS.get(server, frozenset()):
+                    return 0
                 candidates = _extract_hosts_from_tool_input(tool_input)
             elif server in TIER2_MCP_TOOLS:
                 # Mixed server: only the named network tools are gated; every

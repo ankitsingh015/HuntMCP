@@ -86,6 +86,11 @@ def _token_exists(path: str | None = None) -> bool:
     return os.path.isfile(_token_path(path))
 
 
+def _is_yes(text: str) -> bool:
+    # same rule as rce_confirm.is_yes; kept local so this module stays dependency-light
+    return (text or "").strip().lower() in {"y", "yes"}
+
+
 def request_confirmation(ttl_seconds: int = DEFAULT_TTL_SECONDS,
                           stdin=None, stdout=None, path: str | None = None) -> bool:
     """Interactive, human-only confirmation flow authorizing protected-path
@@ -111,8 +116,7 @@ def request_confirmation(ttl_seconds: int = DEFAULT_TTL_SECONDS,
         "boundary (scope_gate_hook.py and the files it depends on to "
         f"enforce scope/secrets/RCE-confirm controls) for the next "
         f"{ttl_seconds}s.\n"
-        f"Type exactly {CONFIRM_PHRASE!r} to confirm, or anything else to "
-        "decline: ",
+        "Approve? [y/N]: ",
         file=stdout,
     )
     try:
@@ -120,8 +124,8 @@ def request_confirmation(ttl_seconds: int = DEFAULT_TTL_SECONDS,
     except (OSError, ValueError):
         return False
 
-    if typed != CONFIRM_PHRASE:
-        print("Confirmation text did not match -- declined.", file=stdout)
+    if not (_is_yes(typed) or typed == CONFIRM_PHRASE):
+        print("Not approved -- declined.", file=stdout)
         return False
 
     token = {

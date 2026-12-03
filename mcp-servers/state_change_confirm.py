@@ -26,7 +26,8 @@ import time
 import audit_log
 import engagement_paths
 import rce_confirm
-from scope_guard import NoEngagementFile, load_engagement
+import ui_walk_grant
+from scope_guard import NoEngagementFile, is_in_scope, load_engagement
 
 CONFIRM_FILENAME = "state-change-confirm.json"
 APPROVABLE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -207,7 +208,7 @@ def _show_pending(host: str, wanted: list[str], fingerprint: str, out) -> None:
 
 def request_confirmation(host: str, methods, fingerprint: str = "", preauth_class: str = "",
                          stdin=None, stdout=None) -> bool:
-    """Human-only: writes a token iff stdin is a real TTY and the exact target string is typed back.
+    """Human-only: writes a token iff stdin is a real TTY and the human answers y/yes to the prompt.
 
     With preauth_class set (#132), this is the fast path: it is REFUSED unless
     the engagement pre-authorized that class (fast_path_allowed), and it skips
@@ -245,23 +246,65 @@ def request_confirmation(host: str, methods, fingerprint: str = "", preauth_clas
                                             stdin=stdin, stdout=stdout, path=path)
 
 
-def consume_approval(host: str, methods, fingerprint: str = "", preauth_class: str = "") -> dict | None:
+def _engagement_grant_approval(host: str, wanted: list[str], preauth_class: str) -> dict | None:
+    """One approval per engagement: the human put `state_change: true` in the
+    active engagement's hook-protected ui-walk-authorized.yaml. Never widens
+    scope: the host must be in engagement.yaml's scope (and in the grant's
+    `hosts:` if listed), methods must be approvable, and every use is audited.
+    Any error -> no approval."""
+    if not wanted or not set(wanted) <= APPROVABLE_METHODS:
+        return None
+    if preauth_class and preauth_class not in PREAUTHORIZABLE_CLASSES:
+        return None
+    bare = ui_walk_grant._bare_host(host)
+    if not bare or not ui_walk_grant.state_change_granted(host):
+        return None
+    try:
+        if not is_in_scope(bare, load_engagement()):
+            return None
+    except Exception:  # noqa: BLE001 -- any error (no/bad engagement.yaml, bad scope data): no approval
+        return None
+    try:
+        audit_log.log_call("state-change-confirm:engagement-grant",
+                           [host.strip().lower(), ",".join(wanted)],
+                           returncode=0, duration_ms=0.0, block=None)
+    except (OSError, RuntimeError):
+        pass
+    return {"methods": wanted,
+            "reason": f"engagement grant: state_change: true in {ui_walk_grant.GRANT_FILENAME}",
+            "authorized_by": "human (engagement grant, written once by hand)"}
+
+
+def consume_approval(host: str, methods, fingerprint: str = "", preauth_class: str = "",
+                     allow_grant: bool = True) -> dict | None:
     """The approval object authz_diff/cem_engine expect, iff a fresh token for exactly this
     host+methods(+workflow fingerprint, or +preauth class) exists (and consumes it); else None.
 
     A preauth_class consume (#132) is refused outright unless the class is
     still pre-authorized for this engagement -- defense in depth even if a
     class-bound token somehow existed -- and writes a full audit entry so the
-    fast path is never off the engagement's own audit trail."""
+    fast path is never off the engagement's own audit trail.
+
+    If no token matches, the engagement grant (state_change: true in the
+    human-only ui-walk-authorized.yaml) approves an in-scope host instead, so
+    the human approves once per engagement. allow_grant=False opts a caller
+    out (e.g. a teardown plan that deletes the researcher's own account)."""
     wanted = _methods(methods)
+
+    def _grant() -> dict | None:  # only consulted (and audited) when no token approves
+        approval = _engagement_grant_approval(host, wanted, preauth_class) if allow_grant else None
+        if approval and fingerprint and _FINGERPRINT_RE.fullmatch(fingerprint):
+            _drop_pending(fingerprint)  # approved: the pending summary has no further use
+        return approval
+
     if preauth_class and not fast_path_allowed(preauth_class):
-        return None
+        return _grant()
     try:
         path = token_path()
     except RuntimeError:
-        return None  # an unsafe token directory never yields an approval
+        return _grant()  # an unsafe token directory never yields a token approval
     if not wanted or not rce_confirm.check_and_consume(target_string(host, wanted, fingerprint, preauth_class), path=path):
-        return None
+        return _grant()
     if fingerprint and _FINGERPRINT_RE.fullmatch(fingerprint):
         _drop_pending(fingerprint)  # the confirmation is spent; its summary has no further use
     approval = {"methods": wanted, "reason": "human-confirmed via scripts/confirm-state-change.sh",

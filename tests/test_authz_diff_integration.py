@@ -526,3 +526,49 @@ def test_a_workflow_whose_redacted_summary_is_too_long_to_confirm_is_refused_bef
         owner_bearer_token=ALICE, other_bearer_token=BOB, step1_method="POST", step1_body='{"title": "t"}')
     assert "ERROR" in out and "too long" in out and vulnerable_app.request_log == []
     assert "confirm-state-change.sh" not in out
+
+
+# ---- one approval per engagement (state_change: true in the human-only grant file) ----
+def _engagement_grant(text, in_scope="127.0.0.1"):
+    import engagement_paths
+    import ui_walk_grant
+    eng = os.path.join(engagement_paths.ENGAGEMENTS_ROOT, engagement_paths.get_active_target())
+    with open(os.path.join(eng, "engagement.yaml"), "w") as fh:
+        fh.write(f"target: {in_scope}\nin_scope:\n  - {in_scope}\n")
+    if "state_change: true" in text:  # bound to its own slug
+        text = text.rstrip("\n") + f"\nengagement: {engagement_paths.get_active_target()}\n"
+    with open(ui_walk_grant.grant_path(), "w") as fh:
+        fh.write(text)
+
+
+def test_engagement_grant_lets_every_state_changing_run_through_without_a_token(confirm_env, vulnerable_app,
+                                                                                 monkeypatch):
+    monkeypatch.delenv("HUNTMCP_ENGAGEMENT_PATH", raising=False)
+    _engagement_grant("state_change: true\n")
+    for _ in range(2):  # reusable: no per-request confirmation
+        out = _post_call(vulnerable_app)
+        assert "BLOCKED" not in out, out
+    posts = [e for e in vulnerable_app.request_log if e["method"] == "POST"]
+    assert len(posts) >= 2
+    with open(confirm_env / "audit.jsonl") as fh:
+        assert "state-change-confirm:engagement-grant" in fh.read()
+
+
+def test_engagement_grant_for_other_hosts_still_blocks(confirm_env, vulnerable_app, monkeypatch):
+    monkeypatch.delenv("HUNTMCP_ENGAGEMENT_PATH", raising=False)
+    _engagement_grant("state_change: true\nhosts: [api.target-corp.com]\n")
+    out = _post_call(vulnerable_app)
+    assert "BLOCKED" in out and "grant-state-change.sh" in out  # hint names the one-time option
+    assert vulnerable_app.request_log == []
+
+
+def test_canary_only_grant_still_blocks_state_change(confirm_env, vulnerable_app, monkeypatch):
+    monkeypatch.delenv("HUNTMCP_ENGAGEMENT_PATH", raising=False)
+    _engagement_grant("canary_submit: true\n")
+    assert "BLOCKED" in _post_call(vulnerable_app) and vulnerable_app.request_log == []
+
+
+def test_grant_hint_names_the_real_grant_path(confirm_env, vulnerable_app):
+    import ui_walk_grant
+    out = _post_call(vulnerable_app)
+    assert os.path.relpath(ui_walk_grant.grant_path()) in out

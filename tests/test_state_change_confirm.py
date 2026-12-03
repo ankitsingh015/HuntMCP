@@ -40,7 +40,9 @@ def test_target_string_is_canonical_in_host_case_and_method_order():
 
 def test_a_piped_or_mistyped_confirmation_writes_no_token(token):
     assert _confirm("t.example.com", ["POST"], tty=False) is False
-    assert _confirm("t.example.com", ["POST"], typed="yes") is False
+    # y/yes approves since 2026-12-03 (user decision); a "no" or bare Enter must not
+    assert _confirm("t.example.com", ["POST"], typed="no") is False
+    assert _confirm("t.example.com", ["POST"], typed="") is False
     assert not os.path.exists(token)
 
 
