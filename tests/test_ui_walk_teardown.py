@@ -204,3 +204,38 @@ def test_destroy_ignores_dom_source_tokens_as_ownership():
     import ui_walk_destroy
     assert ui_walk_destroy.ownership_tokens({"hmaaaa0001": {"page": "/items"},
                                              "hm0123456789": {"kind": "dom-source"}}) == {"hmaaaa0001"}
+
+
+def _engagement_grant(text):
+    import engagement_paths
+    import ui_walk_grant
+    eng = os.path.join(engagement_paths.ENGAGEMENTS_ROOT, engagement_paths.get_active_target())
+    with open(os.path.join(eng, "engagement.yaml"), "w") as fh:
+        fh.write("target: 127.0.0.1\nin_scope:\n  - 127.0.0.1\n")
+    if "state_change: true" in text:  # bound to its own slug
+        text = text.rstrip("\n") + f"\nengagement: {engagement_paths.get_active_target()}\n"
+    with open(ui_walk_grant.grant_path(), "w") as fh:
+        fh.write(text)
+
+
+def test_engagement_grant_unlocks_cleanup_teardown_without_token(monkeypatch):
+    monkeypatch.delenv("HUNTMCP_ENGAGEMENT_PATH", raising=False)
+    _engagement_grant("state_change: true\n")
+    ui_walk_store.register_canary("hmaaaa0001", {"page": "/items"})
+    plan, blocked = T.gate("http://127.0.0.1:9/", "keep", scope_check=_scope)
+    assert blocked is None and plan["steps"] == ["cleanup", "logout"]
+
+
+def test_engagement_grant_never_unlocks_account_delete(monkeypatch):
+    monkeypatch.delenv("HUNTMCP_ENGAGEMENT_PATH", raising=False)
+    _engagement_grant("state_change: true\n")
+    plan, blocked = T.gate("http://127.0.0.1:9/", "throwaway", scope_check=_scope)
+    assert plan is None and blocked["status"] == "blocked"
+    assert "account_delete" in blocked["plan"]["steps"]
+
+
+def test_blocked_teardown_offers_the_engagement_grant_only_without_account_delete(monkeypatch):
+    _, blocked = T.gate("http://127.0.0.1:9/", "keep", scope_check=_scope)
+    assert "state_change: true" in blocked["hint"]
+    _, blocked = T.gate("http://127.0.0.1:9/", "throwaway", scope_check=_scope)
+    assert "hint" not in blocked

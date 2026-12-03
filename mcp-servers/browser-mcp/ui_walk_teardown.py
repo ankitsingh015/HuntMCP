@@ -254,6 +254,10 @@ class TeardownWalker(ui_walk_pass2.CanaryWalker):
             "next_step": "human: re-register the same email and check whether old data/permissions reattach"})
 
 
+def ui_walk_grant_name() -> str:
+    return ui_walk_pass2.ui_walk_grant.GRANT_FILENAME
+
+
 def gate(base_url: str, identity_label: str, steps: list[str] | None = None, scope_check=None,
          session: str = "(no session)") -> tuple[dict | None, dict | None]:
     """(plan, None) when a fresh human confirmation for exactly this plan was
@@ -263,12 +267,22 @@ def gate(base_url: str, identity_label: str, steps: list[str] | None = None, sco
     if not scope(base_url):
         return None, {"status": "refused", "error": "base URL is out of scope", "candidates": []}
     plan = plan_teardown(base_url, identity_label, steps, session)
-    if state_change_confirm.consume_approval(plan["host"], TEARDOWN_METHODS, plan["fingerprint"]) is None:
+    # The engagement grant (state_change: true) covers cleanup/logout, but deleting the
+    # researcher's own test account is irreversible, so that plan always needs its own confirm.
+    allow_grant = "account_delete" not in plan["steps"]
+    if state_change_confirm.consume_approval(plan["host"], TEARDOWN_METHODS, plan["fingerprint"],
+                                             allow_grant=allow_grant) is None:
         summary = _summary(plan)
         state_change_confirm.write_pending(plan["host"], TEARDOWN_METHODS, plan["fingerprint"], summary)
-        return None, {"status": "blocked", "plan": plan, "summary": summary, "candidates": [],
-                      "command": (f"scripts/confirm-state-change.sh {plan['host']} "
-                                  f"{','.join(TEARDOWN_METHODS)} {plan['fingerprint']}")}
+        blocked = {"status": "blocked", "plan": plan, "summary": summary, "candidates": [],
+                   "command": (f"scripts/confirm-state-change.sh {plan['host']} "
+                               f"{','.join(TEARDOWN_METHODS)} {plan['fingerprint']}")}
+        if allow_grant:
+            blocked["hint"] = ("Or ask the user to run `scripts/grant-state-change.sh` once (it writes "
+                               f"`state_change: true` into this engagement's {ui_walk_grant_name()}), which "
+                               "covers cleanup/logout teardown for the whole engagement (account deletion "
+                               "always needs the command above).")
+        return None, blocked
     return plan, None
 
 

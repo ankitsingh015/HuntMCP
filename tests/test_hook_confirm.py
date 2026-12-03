@@ -49,7 +49,7 @@ def test_request_confirmation_writes_a_token_on_a_real_tty_with_matching_phrase(
 
 
 def test_request_confirmation_declines_on_mismatched_phrase(token_path):
-    stdin = _FakeTTY("yes\n")
+    stdin = _FakeTTY("no\n")  # y/yes approves since 2026-12-03 (user decision)
     ok = hook_confirm.request_confirmation(stdin=stdin, stdout=io.StringIO(), path=token_path)
     assert ok is False
     assert not hook_confirm._token_exists(token_path)

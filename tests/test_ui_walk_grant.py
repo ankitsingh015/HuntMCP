@@ -7,7 +7,10 @@ import pytest
 import ui_walk_grant as G
 
 
-def _write(text):
+def _write(text, bind=True):
+    # 2026-12-04: a grant is bound to its own engagement (engagement: <slug>)
+    if bind and "engagement:" not in text and "[unclosed" not in text:
+        text = text.rstrip("\n") + f"\nengagement: {engagement_paths.get_active_target()}\n"
     path = G.grant_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as fh:
@@ -66,3 +69,49 @@ def test_none_grant_allows_nothing():
 def test_bad_cap_falls_back_to_default():
     _write("canary_submit: true\nreal_submit_cap_per_walk: -3\n")
     assert G.load_grant().real_submit_cap_per_walk == 200
+
+
+def test_canary_grant_without_engagement_line_is_refused():
+    _write("canary_submit: true\n", bind=False)
+    assert G.load_grant() is None
+
+
+def test_canary_grant_naming_another_engagement_is_refused():
+    _write("canary_submit: true\nengagement: some-other-target\n")
+    assert G.load_grant() is None
+
+
+def test_cloned_canary_grant_is_refused(tmp_path):
+    import shutil
+    _write("canary_submit: true\n")
+    assert G.load_grant() is not None
+    src = os.path.dirname(G.grant_path())
+    clone = os.path.join(os.path.dirname(src), "cloned-slug")
+    shutil.copytree(src, clone)
+    with open(engagement_paths.ACTIVE_POINTER, "w") as fh:
+        fh.write("cloned-slug")
+    assert G.load_grant() is None
+
+
+def test_grant_script_can_add_canary(monkeypatch):
+    import io
+
+    class _T(io.StringIO):
+        def isatty(self):
+            return True
+    assert G.request_state_change_grant(stdin=_T("y\n"), stdout=io.StringIO(), canary=True) is True
+    g = G.load_grant()
+    assert g is not None and G.state_change_granted("a.example.com") in (True, False)
+
+
+def test_grant_script_migrates_an_old_unbound_canary_grant():
+    import io
+
+    class _T(io.StringIO):
+        def isatty(self):
+            return True
+    _write("canary_submit: true\nreal_submit_cap_per_walk: 7\n", bind=False)
+    assert G.load_grant() is None  # old, unbound: refused until re-approved
+    assert G.request_state_change_grant(stdin=_T("y\n"), stdout=io.StringIO()) is True
+    g = G.load_grant()
+    assert g is not None and g.real_submit_cap_per_walk == 7

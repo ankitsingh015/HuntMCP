@@ -23,6 +23,11 @@ import engagement_paths
 CONFIRM_TTL_S = 600  # a confirmation older than this no longer authorizes a finish
 
 
+def is_yes(text: str) -> bool:
+    """y / yes (any case) approves; anything else, including a bare Enter, declines."""
+    return (text or "").strip().lower() in {"y", "yes"}
+
+
 def confirmation_token_path(slug: str, label: str) -> str:
     return engagement_paths.resolve(f"secrets/capture-confirm-{label}.json")
 
@@ -79,8 +84,8 @@ def _main(argv: list[str]) -> int:
         "The fingerprint binds the exact login URL the agent opened. Confirm only if "
         "this is YOUR designated test account and you just logged in."
     )
-    ans = input("Type 'yes' to confirm: ").strip().lower()
-    if ans != "yes":
+    ans = input("Approve? [y/N]: ")
+    if not is_yes(ans):
         print("Aborted -- no confirmation written.")
         return 1
     write_confirmation(slug, label, fingerprint)

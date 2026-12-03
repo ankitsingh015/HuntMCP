@@ -108,3 +108,25 @@ def test_confirm_os_shell_piped_non_tty_refuses():
     )
     assert result.returncode == 1
     assert "not an interactive terminal" in (result.stdout + result.stderr)
+
+
+def test_real_script_over_a_real_tty_accepts_y(tmp_path):
+    """User decision 2026-12-03: a plain y approves (no long phrase)."""
+    token_path = str(tmp_path / "token.json")
+    env = dict(os.environ)
+    env["HUNTMCP_RCE_CONFIRM_PATH"] = token_path
+    env["PYTHONPATH"] = os.path.join(REPO_ROOT, "mcp-servers")
+    returncode, output = _run_over_pty([SCRIPT, "example.com"], "y\n", env)
+    assert returncode == 0, output
+    assert os.path.isfile(token_path)
+    assert "[y/N]" in output
+
+
+def test_real_script_over_a_real_tty_declines_bare_enter(tmp_path):
+    token_path = str(tmp_path / "token.json")
+    env = dict(os.environ)
+    env["HUNTMCP_RCE_CONFIRM_PATH"] = token_path
+    env["PYTHONPATH"] = os.path.join(REPO_ROOT, "mcp-servers")
+    returncode, output = _run_over_pty([SCRIPT, "example.com"], "\n", env)
+    assert returncode == 1, output
+    assert not os.path.isfile(token_path)

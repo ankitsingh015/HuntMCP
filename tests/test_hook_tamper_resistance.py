@@ -865,6 +865,26 @@ def test_main_blocks_bash_copy_of_grant_into_an_engagement_dir(monkeypatch, tmp_
     assert _run_main(monkeypatch, payload) == 2
 
 
+# The same file now also carries the one-approval-per-engagement
+# `state_change: true` line: the agent must not be able to append or edit it in.
+@pytest.mark.parametrize("make_cmd", [
+    lambda p: f"printf 'state_change: true\\n' >> {p}",
+    lambda p: f"echo state_change: true >> {p}",
+    lambda p: f"sed -i '$a state_change: true' {p}",
+    lambda p: f"echo 'state_change: true' | tee -a {p}",
+])
+def test_main_blocks_agent_adding_state_change_grant(monkeypatch, tmp_path, make_cmd):
+    path = _active_grant_path(monkeypatch, tmp_path)
+    assert _run_main(monkeypatch, {"tool_name": "Bash", "tool_input": {"command": make_cmd(path)}}) == 2
+
+
+def test_main_blocks_edit_tool_adding_state_change_grant(monkeypatch, tmp_path):
+    path = _active_grant_path(monkeypatch, tmp_path)
+    payload = {"tool_name": "Edit", "tool_input": {"file_path": path, "old_string": "canary_submit: true",
+                                                   "new_string": "canary_submit: true\nstate_change: true"}}
+    assert _run_main(monkeypatch, payload) == 2
+
+
 # ---- narrower rule: reading / merely mentioning the grant file is fine ------
 # The first version blocked ANY Bash command whose text named the grant file,
 # which also blocked `cat`-ing it and writing notes that mention it. Writes into

@@ -742,10 +742,14 @@ def test_main_blocks_a_bare_unquoted_tool_name_mention_even_with_no_real_invocat
     (tmp_path / "engagement.yaml").write_text(
         "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
     )
+    # 2026-12-04 (user decision): this used to be BLOCKED as an accepted false
+    # positive. A plain `echo` (output not piped onward) contacts nothing, so
+    # only-the-contacted-host scanning now ALLOWS it; `echo URL | xargs curl`
+    # is still blocked (tests/test_scope_gate_false_positives.py).
     payload = {"tool_name": "Bash", "tool_input": {
         "command": "echo curl https://totally-unrelated-external-site.com is a tool",
     }}
-    assert _run_main(monkeypatch, payload) == 2
+    assert _run_main(monkeypatch, payload) == 0
 
 
 def test_main_allows_a_quoted_tool_name_mention(monkeypatch, tmp_path):

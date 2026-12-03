@@ -130,6 +130,23 @@ def is_dev_infra_host(host: str) -> bool:
     return _normalize_host(host) in DEV_INFRA_HOSTS
 
 
+# 2026-12-04 (user decision): third-party services a hunter reads from with a
+# plain curl/wget -- passive OSINT (certificate transparency, Wayback) and the
+# hunter's OWN out-of-band callback hosts (interactsh, Burp Collaborator).
+# Same rule as DEV_INFRA_HOSTS: exempt only for a plain curl/wget in Bash,
+# never for a scanner and never in is_in_scope().
+PASSIVE_THIRD_PARTY_HOSTS = {"crt.sh", "web.archive.org", "archive.org", "interact.sh"}
+PASSIVE_THIRD_PARTY_SUFFIXES = (
+    ".oast.fun", ".oast.pro", ".oast.live", ".oast.site", ".oast.online", ".oast.me",
+    ".interact.sh", ".interactsh.com", ".oastify.com", ".burpcollaborator.net",
+)
+
+
+def is_passive_third_party_host(host: str) -> bool:
+    h = _normalize_host(host)
+    return h in PASSIVE_THIRD_PARTY_HOSTS or h.endswith(PASSIVE_THIRD_PARTY_SUFFIXES)
+
+
 def is_safe_test_host(host: str) -> bool:
     """True for a host that may be contacted with no engagement.yaml or
     in_scope entry: the RFC 2606 example domains, localhost/0.0.0.0, and
@@ -220,15 +237,48 @@ def load_engagement(path: str | None = None) -> Engagement:
     )
 
 
+def _bracketed_ip(target: str) -> str | None:
+    end = target.find("]")
+    if end == -1:
+        return None
+    try:
+        return str(ipaddress.ip_address(target[1:end]))
+    except ValueError:
+        return None
+
+
 def _host_of(target: str) -> str:
-    """Accept a bare host, a host:port, or a full URL and return just the host."""
+    """Accept a bare host, a host:port, or a full URL and return just the host,
+    lower-cased with any trailing dot removed (DNS names are case-insensitive
+    and `host.` is the same name as `host`). A bare or bracketed IPv6 literal
+    (`2001:db8::1`, `[2001:db8::1]:443`) is returned whole -- splitting it on
+    the first `:` used to leave just `2001`, so an in-scope IPv6 never matched."""
     if "://" in target:
-        return urlparse(target).hostname or target
-    return target.split(":")[0].split("/")[0]
+        host = urlparse(target).hostname or target
+    elif target.startswith("[") and _bracketed_ip(target) is not None:
+        # Only a REAL bracketed IPv6 literal is unwrapped; any other `[...]`
+        # (a curl glob like `[1-1]69.254.169.254`) is kept whole so it can't
+        # be matched on its bracket content alone (code-review finding).
+        host = _bracketed_ip(target)
+    else:
+        try:
+            host = str(ipaddress.ip_address(target))
+        except ValueError:
+            host = target.split(":")[0].split("/")[0]
+    return host.lower().rstrip(".")
+
+
+def _norm_pattern(pattern: str) -> str:
+    # Same normalisation as _host_of: a pattern written `Admin.Example.com` or
+    # `admin.example.com.` names the same hosts as `admin.example.com`.
+    # fnmatch is case-SENSITIVE on POSIX, so without this an out_of_scope
+    # entry with capitals silently excluded nothing (fail-open).
+    return str(pattern).strip().lower().rstrip(".")
 
 
 def _matches(host: str, pattern: str) -> bool:
     # supports exact host, "*.example.com" wildcard subdomain patterns
+    pattern = _norm_pattern(pattern)
     return fnmatch.fnmatch(host, pattern) or fnmatch.fnmatch(host, pattern.lstrip("*."))
 
 
@@ -250,7 +300,7 @@ def is_in_scope(target: str, engagement: Engagement) -> bool:
     # this exact host out by name) and strictly more precise, not looser:
     # an exact out_of_scope literal (a genuine, deliberate exclusion of
     # this precise host) still wins over everything, same as before.
-    exact_in_scope = host in engagement.in_scope
+    exact_in_scope = host in {_norm_pattern(p) for p in engagement.in_scope}
     for pattern in engagement.out_of_scope:
         if _matches(host, pattern):
             if exact_in_scope and "*" in pattern:
@@ -536,7 +586,7 @@ def detect_scope_conflicts(engagement: Engagement) -> list[str]:
         if "*" in in_host:
             continue  # only an EXACT in_scope literal can be shadowed/won
         for out_pattern in engagement.out_of_scope:
-            if not _matches(in_host, out_pattern):
+            if not _matches(_norm_pattern(in_host), out_pattern):
                 continue
             if "*" in out_pattern:
                 warnings.append(
@@ -545,7 +595,7 @@ def detect_scope_conflicts(engagement: Engagement) -> list[str]:
                     f"is_in_scope()), so {in_host!r} IS authorized. If that's "
                     f"not what you intended, narrow or remove the wildcard."
                 )
-            elif out_pattern == in_host:
+            elif _norm_pattern(out_pattern) == _norm_pattern(in_host):
                 warnings.append(
                     f"{in_host!r} appears in BOTH in_scope and out_of_scope "
                     f"as an exact literal -- the exact out_of_scope entry "
