@@ -347,7 +347,8 @@ engagements.
 | 2 | ⚡ **Dynamic specialists** | GraphQL, JWT, OAuth, Cloud, etc. | Spawned on demand, scoped per-task |
 
 Two optional, enhancement-tier integrations — Burp Suite and
-[Obscura](https://github.com/h4ckf0r0day/obscura) — extend the agents above; everything built
+[Obscura](https://github.com/h4ckf0r0day/obscura) — extend the agents above
+(Burp via exploit-agent; Obscura is in no agent's `tools:` list, agents use `browser-mcp`); everything built
 runs entirely on the open-source tool chain without either. Each is a personal, local-only MCP
 registration (never forced on a clone), wired up with one command:
 
