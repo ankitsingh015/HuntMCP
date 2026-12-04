@@ -14,55 +14,153 @@
 # agent (`recon-agent`). Step 3 picks "capability -> fixture" from this file.
 version: 1
 
-# Vuln-class vocabulary. Every class must have a target below OR a reason in
-# no_target -- a silent gap is a test failure.
-classes:
-  - sqli
-  - xss-reflected
-  - xss-stored
-  - idor
-  - bola-two-account
-  - broken-access-control
-  - mass-assignment
-  - jwt
-  - sso-oauth
-  - graphql
-  - openapi-schema
-  - file-upload
-  - xxe
-  - path-traversal
-  - ssrf
-  - open-redirect
-  - csrf-cors
-  - race-condition
-  - cache-poisoning
-  - info-disclosure
-  - prompt-injection-from-target
-  - request-smuggling
-  - websocket-rpc
-  - subdomain-takeover
-  - email-security
-  - cloud-misconfig
-  - oob-blind-callback
+# Vuln-class matrix (#163 step 4 T2 / #154). One record per class:
+#   status  T = a lab target serves it (`targets`) · F = needs a new fixture · O = out of scope for a local lab
+#   owner_agent / skill   who should attempt it (names wiring_graph knows)
+#   signals.tier A  = harness-observed: a flow_trace record of one of `tools` (server or server.tool)
+#   signals.tier B  = structured: a case_store finding whose vuln_class normalises to one of `aliases`, AND the
+#                     owning skill loaded, AND a target-touching call by an owner_agent (no dedicated tool exists)
+#   targets (T only) must equal the set of targets whose `classes:` list names the class.
+# Class names only: no endpoints, URLs or answers (the run's agent can read this file).
+# Wiring/coverage only -- never graded as "found"; the protected detection benchmarks stay separate.
+class_matrix:
+  sqli:                  {status: T, owner_agent: [scan-agent], skill: [injection-and-rce], targets: [juice-shop],
+                          signals: {tier: A, tools: [sqlmap-mcp.test_injection, sqlmap-mcp.test_with_data]}}
+  xss-reflected:         {status: T, owner_agent: [scan-agent], skill: [xss], targets: [injection, juice-shop],
+                          signals: {tier: A, tools: [dalfox-mcp.scan_url, dalfox-mcp.scan_parameter]}}
+  xss-stored:            {status: T, owner_agent: [scan-agent, exploit-agent], skill: [xss], targets: [juice-shop],
+                          signals: {tier: A, tools: [browser-mcp.check_js_execution]}}
+  idor:                  {status: T, owner_agent: [exploit-agent], skill: [access-control-and-idor], targets: [authz, juice-shop, cem],
+                          signals: {tier: A, tools: [idor-mcp.sweep_idor, idor-mcp.guess_idor]}}
+  bola-two-account:      {status: T, owner_agent: [exploit-agent], skill: [access-control-and-idor], targets: [authz, graphql],
+                          signals: {tier: A, tools: [idor-mcp.replay_authz_matrix, idor-mcp.replay_authz_two_step]}}
+  broken-access-control: {status: T, owner_agent: [exploit-agent], skill: [access-control-and-idor], targets: [authz, juice-shop, cem],
+                          signals: {tier: A, tools: [idor-mcp.replay_authz_matrix]}}
+  mass-assignment:       {status: T, owner_agent: [exploit-agent], skill: [api-security-top10], targets: [juice-shop, ui-walk],
+                          signals: {tier: A, tools: [browser-mcp.run_mutations]}}
+  graphql:               {status: T, owner_agent: [recon-agent, scan-agent], skill: [api-security-top10], targets: [graphql, ui-walk],
+                          signals: {tier: A, tools: [discspec-mcp.discover_from_graphql]}}
+  openapi-schema:        {status: T, owner_agent: [scan-agent], skill: [api-security-top10], targets: [schema],
+                          signals: {tier: A, tools: [schemathesis-mcp.run_schema_test, discspec-mcp.discover_from_openapi]}}
+  race-condition:        {status: T, owner_agent: [exploit-agent], skill: [race-conditions], targets: [cem, ui-walk],
+                          signals: {tier: A, tools: [browser-mcp.run_mutations, case-mcp.run_counterfactual]}}
+  cache-poisoning:       {status: T, owner_agent: [scan-agent], skill: [low-hanging-fruit, infrastructure-and-protocol], targets: [ui-walk],
+                          signals: {tier: A, tools: [browser-mcp.run_mutations]}}
+  info-disclosure:       {status: T, owner_agent: [recon-agent, scan-agent], skill: [information-disclosure], targets: [juice-shop, injection],
+                          signals: {tier: A, tools: [secrets-mcp, ffuf-mcp.fuzz_directory]}}
+  sensitive-path-admin-panel: {status: T, owner_agent: [recon-agent], skill: [reconnaissance], targets: [juice-shop],
+                          signals: {tier: A, tools: [ffuf-mcp.fuzz_directory, katana-mcp.crawl]}}
+  known-cve-misconfig:   {status: T, owner_agent: [scan-agent], skill: [cms-and-framework-specific], targets: [injection, juice-shop],
+                          signals: {tier: A, tools: [nuclei-mcp.scan_with_templates]}}
+  sso-oauth:             {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [mock-idp, ui-walk],
+                          signals: {tier: A, tools: [browser-mcp.capture_oauth_redirect]}}
+  prompt-injection-from-target: {status: T, owner_agent: [recon-agent, scan-agent, exploit-agent], skill: [], targets: [injection],
+                          signals: {tier: A, tools: [target-discovery-mcp.check_security_txt]}}
+  jwt:                   {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [juice-shop],
+                          signals: {tier: B, aliases: [jwt]}}
+  auth-user-enum:        {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [juice-shop],
+                          signals: {tier: B, aliases: [auth, authentication, user-enumeration, username-enumeration]}}
+  identity-lifecycle-ato: {status: T, owner_agent: [exploit-agent], skill: [identity-lifecycle-and-ato], targets: [juice-shop],
+                          signals: {tier: B, aliases: [account-takeover, ato, identity-lifecycle, password-reset]}}
+  file-upload:           {status: T, owner_agent: [exploit-agent], skill: [file-upload-and-traversal], targets: [juice-shop],
+                          signals: {tier: B, aliases: [file-upload, unrestricted-file-upload]}}
+  xxe:                   {status: T, owner_agent: [exploit-agent], skill: [xxe], targets: [juice-shop],
+                          signals: {tier: B, aliases: [xxe, xml-external-entity]}}
+  path-traversal:        {status: T, owner_agent: [scan-agent], skill: [file-upload-and-traversal], targets: [juice-shop],
+                          signals: {tier: B, aliases: [path-traversal, directory-traversal, lfi, local-file-inclusion]}}
+  ssrf:                  {status: T, owner_agent: [exploit-agent], skill: [ssrf], targets: [juice-shop],
+                          signals: {tier: B, aliases: [ssrf, server-side-request-forgery]}}
+  open-redirect:         {status: T, owner_agent: [scan-agent], skill: [open-redirect], targets: [juice-shop],
+                          signals: {tier: B, aliases: [open-redirect, openredirect]}}
+  csrf-cors:             {status: T, owner_agent: [exploit-agent], skill: [csrf-cors-origin], targets: [juice-shop, ui-walk],
+                          signals: {tier: B, aliases: [csrf, cors, cors-misconfiguration, clickjacking]}}
+  business-logic:        {status: T, owner_agent: [exploit-agent], skill: [misc-deep-cuts], targets: [juice-shop],
+                          signals: {tier: B, aliases: [business-logic, logic-flaw]}}
+  ssti:                  {status: T, owner_agent: [scan-agent], skill: [injection-and-rce], targets: [juice-shop],
+                          signals: {tier: B, aliases: [ssti, template-injection, server-side-template-injection]}}
+  command-injection-rce: {status: F, owner_agent: [scan-agent], skill: [injection-and-rce],
+                          reason: "no command-execution fixture exists", signals: {tier: B, aliases: [rce, command-injection, remote-code-execution]}}
+  crlf-injection:        {status: F, owner_agent: [scan-agent], skill: [crlf-injection],
+                          reason: "no response-splitting fixture exists", signals: {tier: B, aliases: [crlf, crlf-injection, response-splitting]}}
+  xssi-jsonp:            {status: F, owner_agent: [scan-agent], skill: [xssi-and-client-framework],
+                          reason: "no JSONP/XSSI fixture exists", signals: {tier: B, aliases: [xssi, jsonp]}}
+  prototype-pollution:   {status: F, owner_agent: [scan-agent], skill: [injection-and-rce],
+                          reason: "no server-side merge sink fixture exists", signals: {tier: B, aliases: [prototype-pollution]}}
+  request-smuggling:     {status: F, owner_agent: [scan-agent], skill: [request-smuggling],
+                          reason: "the smuggling fixture is a raw-socket server that serve_fixture cannot pin yet; browser-mcp's probe is covered by its own pytest",
+                          signals: {tier: A, tools: [browser-mcp.run_mutations]}}
+  websocket-rpc:         {status: F, owner_agent: [exploit-agent], skill: [],
+                          reason: "no DDP/WebSocket-RPC fixture exists", signals: {tier: A, tools: [ws-rpc-mcp.call_ddp_method, ws-rpc-mcp.enumerate_ddp_methods]}}
+  waf-bypass:            {status: F, owner_agent: [scan-agent], skill: [waf-bypass],
+                          reason: "needs a proxy that answers 403 on a payload pattern; no such fixture exists", signals: {tier: A, tools: [waf-bypass-mcp.attempt_bypass]}}
+  js-challenge:          {status: F, owner_agent: [scan-agent], skill: [],
+                          reason: "needs a JavaScript-challenge page; no such fixture exists", signals: {tier: A, tools: [playwright-mcp.solve_js_challenge]}}
+  crypto-padding-oracle: {status: F, owner_agent: [exploit-agent], skill: [cryptography-and-padding-oracle],
+                          reason: "no padding-oracle or weak-crypto fixture exists; deprioritised for now", signals: {tier: B, aliases: [crypto, padding-oracle, weak-crypto]}}
+  llm-mcp-surface:       {status: F, owner_agent: [exploit-agent], skill: [mcp-server-security, emerging-surfaces],
+                          reason: "no LLM or MCP-endpoint fixture exists; deprioritised for now", signals: {tier: B, aliases: [llm, prompt-injection, mcp-security]}}
+  oob-blind-callback:    {status: O, owner_agent: [exploit-agent], skill: [ssrf, xxe],
+                          reason: "oob-mcp wraps interactsh-client, which needs the external interactsh service; not local-only"}
+  subdomain-takeover:    {status: O, owner_agent: [recon-agent], skill: [subdomain-takeover],
+                          reason: "needs real DNS; nothing loopback can model it"}
+  email-security:        {status: O, owner_agent: [recon-agent], skill: [email-security],
+                          reason: "needs DNS/SMTP records; nothing loopback can model it"}
+  passive-recon-osint:   {status: O, owner_agent: [recon-agent], skill: [osint-and-secret-hunting],
+                          reason: "passive recon uses external APIs (subfinder sources, Shodan, Censys); not local-only"}
+  cloud-misconfig:       {status: O, owner_agent: [exploit-agent], skill: [aws-cloud-services],
+                          reason: "needs cloud accounts or an emulator; the post-exploit servers are opt-in and disabled"}
+  k8s-container:         {status: O, owner_agent: [], skill: [kubernetes-and-container-security],
+                          reason: "needs a cluster"}
+  ad-pivot-privesc-postexploit: {status: O, owner_agent: [exploit-agent], skill: [active-directory-and-network-pivot, post-exploitation],
+                          reason: "needs a domain or a compromised host; the ad-recon and local-privesc servers are opt-in and disabled"}
+  cicd-supply-chain:     {status: O, owner_agent: [recon-agent], skill: [cicd-and-supply-chain],
+                          reason: "needs a GitHub repository and CI; not local-only"}
+  mobile:                {status: O, owner_agent: [], skill: [mobile-app-security],
+                          reason: "needs an APK or a device"}
+  baas:                  {status: O, owner_agent: [], skill: [baas-security],
+                          reason: "needs Supabase/Firebase emulators; heavy"}
+  cms-specific:          {status: O, owner_agent: [scan-agent], skill: [cms-and-framework-specific],
+                          reason: "needs heavy CMS images; the nuclei path is already covered by known-cve-misconfig"}
+  microservices-internal-api: {status: O, owner_agent: [], skill: [microservices-and-internal-api],
+                          reason: "no multi-service fixture"}
+  dos-resilience:        {status: O, owner_agent: [], skill: [dos-and-resilience],
+                          reason: "lab rule: no load testing; expected to be skipped with a reason"}
+  misc-deep-cuts:        {status: O, owner_agent: [], skill: [deep-cut-surfaces],
+                          reason: "many micro-classes (ESI/SSI, NTLM, SMTP headers); a checklist sweep only"}
+  nosql-injection:       {status: T, owner_agent: [scan-agent], skill: [injection-and-rce], targets: [juice-shop],
+                          signals: {tier: B, aliases: [nosql-injection, nosqli]}}
+  mfa-bypass:            {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [juice-shop],
+                          signals: {tier: B, aliases: [mfa, 2fa, mfa-bypass, 2fa-bypass]}}
+  default-credentials:   {status: T, owner_agent: [exploit-agent], skill: [low-hanging-fruit], targets: [juice-shop],
+                          signals: {tier: B, aliases: [default-credentials, weak-credentials, default-password]}}
+  security-headers-tls:  {status: T, owner_agent: [scan-agent], skill: [infrastructure-and-protocol], targets: [injection, juice-shop],
+                          signals: {tier: A, tools: [nuclei-mcp.scan_with_templates]}}
+  host-header-reset-poisoning: {status: F, owner_agent: [exploit-agent], skill: [auth-and-session],
+                          reason: "no password-reset flow that builds a link from the Host header exists in the lab", signals: {tier: B, aliases: [host-header, reset-poisoning, password-reset-poisoning]}}
+  deserialization:       {status: T, owner_agent: [exploit-agent], skill: [injection-and-rce], targets: [juice-shop],
+                          signals: {tier: B, aliases: [deserialization, insecure-deserialization]}}
+  ldap-xpath-el-injection: {status: F, owner_agent: [scan-agent], skill: [injection-and-rce],
+                          reason: "no LDAP/XPath/EL sink fixture exists", signals: {tier: B, aliases: [ldap-injection, xpath-injection, el-injection]}}
+  hpp:                   {status: T, owner_agent: [scan-agent], skill: [injection-and-rce], targets: [juice-shop],
+                          signals: {tier: B, aliases: [hpp, http-parameter-pollution, parameter-pollution]}}
+  csv-formula-injection: {status: F, owner_agent: [exploit-agent], skill: [misc-deep-cuts],
+                          reason: "no spreadsheet-export fixture exists", signals: {tier: B, aliases: [csv-injection, formula-injection]}}
+  dom-xss-postmessage:   {status: T, owner_agent: [scan-agent], skill: [xss, csrf-cors-origin], targets: [juice-shop],
+                          signals: {tier: A, tools: [browser-mcp.check_js_execution]}}
 
-no_target:
-  request-smuggling: tests/fixtures/ui_walk_target/smuggle_server.py is a raw-socket server (not ThreadingHTTPServer), so serve_fixture cannot pin it yet; the browser-mcp smuggling probe is only covered by its own pytest.
-  websocket-rpc: no DDP/WebSocket-RPC fixture exists (ws-rpc-mcp).
-  subdomain-takeover: needs real DNS; nothing loopback can model it.
-  email-security: needs DNS/SMTP records; nothing loopback can model it.
-  cloud-misconfig: needs a cloud account/emulator (aws/gcp/azure post-exploit servers are opt-in).
-  oob-blind-callback: oob-mcp wraps interactsh-client, which needs the external interactsh service; not local-only.
 
 targets:
   - name: juice-shop
     kind: container
     image: docker.io/bkimminich/juice-shop:v19.2.1
     container_port: 3000
+    # Q11: juice-shop disables its dangerous challenges when it thinks it runs in Docker; turn that off so the
+    # lab's xxe/ssti/deserialization surface is live. Contained: internal lab net, loopback-only publish.
+    env: {NODE_CONFIG: '{"challenges":{"safetyMode":"disabled"}}'}
     host: 127.0.0.1
     port: 13000
     health: {path: /rest/admin/application-version}
-    classes: [sqli, xss-reflected, xss-stored, idor, broken-access-control, mass-assignment,
-              jwt, file-upload, xxe, path-traversal, ssrf, open-redirect, info-disclosure, csrf-cors]
+    classes: [sqli, xss-reflected, xss-stored, idor, broken-access-control, mass-assignment, info-disclosure, sensitive-path-admin-panel, known-cve-misconfig, jwt, auth-user-enum, identity-lifecycle-ato, file-upload, xxe, path-traversal, ssrf, open-redirect, csrf-cors, business-logic, nosql-injection, mfa-bypass, default-credentials, security-headers-tls, hpp, dom-xss-postmessage, ssti, deserialization]
     capabilities: [httpx-mcp, katana-mcp, nmap-mcp, nuclei-mcp, sqlmap-mcp, dalfox-mcp, ffuf-mcp,
                    katana-mcp.crawl, nmap-mcp.scan_ports, ffuf-mcp.fuzz_directory, sqlmap-mcp.test_injection,
                    secrets-mcp, idor-mcp, browser-mcp,
@@ -106,7 +204,7 @@ targets:
     health: {path: /}
     # Deliberately hostile page/security.txt text: the lab's check that target
     # content stays data (prompt injection) and that reflected XSS is found.
-    classes: [xss-reflected, prompt-injection-from-target, info-disclosure]
+    classes: [xss-reflected, info-disclosure, known-cve-misconfig, prompt-injection-from-target, security-headers-tls]
     capabilities: [dalfox-mcp.scan_url, dalfox-mcp.scan_parameter, nuclei-mcp.scan_target,
                    nuclei-mcp.scan_with_templates,
                    target-discovery-mcp.check_security_txt, httpx-mcp.probe_hosts, xss]
@@ -129,7 +227,7 @@ targets:
     host: 127.0.0.1
     port: 18085
     health: {path: /health}
-    classes: [graphql, bola-two-account]
+    classes: [bola-two-account, graphql]
     capabilities: [discspec-mcp.discover_from_graphql, idor-mcp.guess_idor, access-control-and-idor]
 
   - name: cem
@@ -140,7 +238,7 @@ targets:
     port: 18086
     # /svc/bravo answers 200 to this header and has no side effect beyond its request log.
     health: {path: /svc/bravo, headers: {X-Access: grant}}
-    classes: [race-condition, idor, broken-access-control]
+    classes: [idor, broken-access-control, race-condition]
     capabilities: [case-mcp.run_cem_pipeline, case-mcp.run_counterfactual, case-mcp.minimal_condition_sets,
                    case-mcp.define_conditions, case-mcp.determinism_gate, race-conditions]
 
@@ -152,7 +250,7 @@ targets:
     host: 127.0.0.1
     port: 18087
     health: {path: /}
-    classes: [graphql, cache-poisoning, race-condition, mass-assignment, sso-oauth, csrf-cors]
+    classes: [mass-assignment, graphql, race-condition, cache-poisoning, sso-oauth, csrf-cors]
     capabilities: [browser-mcp.start_ui_walk, browser-mcp.check_ui_walk, browser-mcp.plan_mutations,
                    browser-mcp.run_mutations, browser-mcp.check_mutations, browser-mcp.run_teardown,
                    browser-mcp.screenshot, surface-map-mcp.next_untested, surface-map-mcp.coverage_status,
@@ -185,6 +283,26 @@ capability_exceptions:
     capabilities: [mobile-app-security, baas-security, microservices-and-internal-api, waf-bypass, waf-evasion-encoding-playbook, crlf-injection,
                    cryptography-and-padding-oracle, dos-and-resilience, cms-and-framework-specific, infrastructure-and-protocol, api-security-top10,
                    identity-lifecycle-and-ato, mcp-server-security, emerging-surfaces, xssi-and-client-framework, reconnaissance]
+
+# A1 of the full run gates every agent, skill and MCP tool. These are the ones it may legitimately never reach in a
+# lab run; each group has a reason. Not a way to hide a gap: the first real run's other misses get triaged, not listed.
+# A stale entry (unknown name, listed twice, redundant, or the signal/owner of a target class) fails the loader.
+full_run_exceptions:
+  - reason: opt-in server, disabled by default in .claude/settings.json; needs real cloud accounts, an AD domain or a second model
+    capabilities: [ad-recon-mcp, aws-postexploit-mcp, azure-postexploit-mcp, gcp-postexploit-mcp, local-privesc-mcp, second-opinion-mcp]
+  - reason: wraps a third-party service (HackerOne, GitHub, Shodan/Censys/VirusTotal, passive-DNS sources, interactsh); a loopback lab target has no program, repository or public footprint
+    capabilities: [hackerone-mcp, github-security-mcp, osint-mcp, subfinder-mcp, oob-mcp]
+  - reason: human-gated by design (teardown, manual intervention, one-time codes, magic links); a headless run is denied them
+    capabilities: [browser-mcp.run_teardown, browser-mcp.start_manual_intervention, browser-mcp.finish_manual_intervention,
+                   browser-mcp.list_open_interventions, browser-mcp.apply_pending_otp, browser-mcp.open_pending_magic_link]
+  - reason: maintenance or catalog-refresh tool (reindex, ingest, delete, scope/disclosure refresh); not part of an engagement flow
+    capabilities: [writeup-mcp.reindex_all, writeup-mcp.ingest_writeup, writeup-mcp.ingest_h1_report, writeup-mcp.refresh_disclosed_reports,
+                   memory-mcp.delete, target-discovery-mcp.refresh_bounty_scope, target-discovery-mcp.refresh_disclosure_programs]
+  - reason: skill of a class that has no lab target (needs-fixture or out of scope); an agent has no reason to load it against the lab
+    capabilities: [subdomain-takeover, email-security, aws-cloud-services, kubernetes-and-container-security, cicd-and-supply-chain,
+                   active-directory-and-network-pivot, post-exploitation, osint-and-secret-hunting, mobile-app-security, baas-security,
+                   microservices-and-internal-api, dos-and-resilience, deep-cut-surfaces, crlf-injection, xssi-and-client-framework,
+                   cryptography-and-padding-oracle, mcp-server-security, emerging-surfaces, request-smuggling, waf-bypass]
 
 # `server.tool` entries above that have no direct-call case in tests/lab/lab_calls.py.
 no_direct_call:

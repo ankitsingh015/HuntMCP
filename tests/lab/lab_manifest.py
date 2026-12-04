@@ -78,14 +78,142 @@ def health_url(t: dict) -> str:
     return f"http://{t['host']}:{t['port']}{t['health']['path']}"
 
 
+STATUSES = {"T", "F", "O"}
+TIERS = {"A", "B"}
+_RETIRED_KEYS = ("classes", "no_target")
+
+
+def _text(v) -> str:
+    return v.strip() if isinstance(v, str) else ""
+
+
+def _names(v) -> list:
+    return list(v) if isinstance(v, list) else []
+
+
+def validate_matrix(data: dict, graph) -> list[str]:
+    """The vuln-class matrix: a status per class; T needs a target that agrees
+    with the targets' own `classes` lists; F/O need a reason; every tool, skill
+    and agent named must exist in wiring_graph; the attempt signal is well formed."""
+    problems: list[str] = []
+    for key in _RETIRED_KEYS:
+        if key in data:
+            problems.append(f"{key}: retired key, use class_matrix")
+    matrix = data.get("class_matrix")
+    if not isinstance(matrix, dict) or not matrix:
+        return problems + ["class_matrix: missing or empty"]
+    target_names = {t.get("name") for t in data.get("targets") or []}
+    claimed: dict[str, set[str]] = {}
+    for t in data.get("targets") or []:
+        for cls in t.get("classes") or []:
+            claimed.setdefault(cls, set()).add(t.get("name"))
+
+    for cls, c in matrix.items():
+        tag = f"class {cls}"
+        if not isinstance(c, dict):
+            problems.append(f"{tag}: record must be a mapping")
+            continue
+        status = c.get("status")
+        if status not in STATUSES:
+            problems.append(f"{tag}: status must be one of {sorted(STATUSES)}")
+        listed = set(_names(c.get("targets")))
+        if status == "T":
+            if not listed:
+                problems.append(f"{tag}: status T but no target")
+            for n in sorted(listed - target_names):
+                problems.append(f"{tag}: target {n!r} is not in the lab manifest")
+            for n in sorted((listed & target_names) - claimed.get(cls, set())):
+                problems.append(f"{tag}: target {n!r} does not list this class in its own classes")
+            for n in sorted(claimed.get(cls, set()) - listed):
+                problems.append(f"{tag}: target {n!r} lists the class but the matrix does not")
+        elif status in ("F", "O"):
+            if not _text(c.get("reason")):
+                problems.append(f"{tag}: status {status} needs a reason")
+            if listed or claimed.get(cls):
+                problems.append(f"{tag}: status {status} must not have a target")
+
+        agents, skills = _names(c.get("owner_agent")), _names(c.get("skill"))
+        for a in agents:
+            if a not in graph.agents:
+                problems.append(f"{tag}: owner_agent {a!r} is unknown to wiring_graph")
+        for k in skills:
+            if k not in graph.skills:
+                problems.append(f"{tag}: skill {k!r} is unknown to wiring_graph")
+
+        if status == "O":
+            continue                                   # no attempt signal is asked of an out-of-scope class
+        sig = c.get("signals")
+        tier = sig.get("tier") if isinstance(sig, dict) else None
+        if tier not in TIERS:
+            problems.append(f"{tag}: signals.tier must be A or B")
+            continue
+        tools, aliases = _names(sig.get("tools")), _names(sig.get("aliases"))
+        for tool in tools:
+            if not capability_exists(tool, graph):
+                problems.append(f"{tag}: signal tool {tool!r} is unknown to wiring_graph")
+        if tier == "A" and not tools:
+            problems.append(f"{tag}: tier A signal needs at least one tool")
+        if tier == "B":
+            if not [a for a in aliases if _text(a)]:
+                problems.append(f"{tag}: tier B signal needs at least one alias")
+            if not skills:
+                problems.append(f"{tag}: tier B signal needs an owning skill")
+            if not agents:
+                problems.append(f"{tag}: tier B signal needs an owner agent")
+    return problems
+
+
+def _target_class_ties(data: dict) -> tuple[set[str], set[str]]:
+    """(capabilities a target class must USE, servers they belong to): tier A
+    signal tools and the owning skills of every status-T class."""
+    used: set[str] = set()
+    for c in (data.get("class_matrix") or {}).values():
+        if isinstance(c, dict) and c.get("status") == "T":
+            used |= set(_names((c.get("signals") or {}).get("tools")))
+            used |= set(_names(c.get("skill")))
+    return used, {u.split(".", 1)[0] for u in used if "." in u}
+
+
+def validate_full_run_exceptions(data: dict, graph) -> list[str]:
+    """Capabilities the full run may legitimately never reach. Each group needs a
+    reason; a name must exist; and an entry is stale when it is listed twice, is
+    redundant under an excepted server, or is something a status-T class must use."""
+    problems: list[str] = []
+    entries = data.get("full_run_exceptions")
+    if not isinstance(entries, list) or not entries:
+        return ["full_run_exceptions: missing or empty"]
+    used, _ = _target_class_ties(data)
+    seen: set[str] = set()
+    for i, ex in enumerate(entries):
+        tag = f"full_run_exceptions[{i}]"
+        ex = ex if isinstance(ex, dict) else {}
+        if not _text(ex.get("reason")):
+            problems.append(f"{tag}: missing reason")
+        caps = _names(ex.get("capabilities"))
+        if not caps:
+            problems.append(f"{tag}: capabilities is empty")
+        for cap in caps:
+            if cap in seen:
+                problems.append(f"exception {cap!r}: listed twice")
+            seen.add(cap)
+            if not capability_exists(cap, graph):
+                problems.append(f"exception {cap!r}: unknown to wiring_graph (stale)")
+            if cap in used:
+                problems.append(f"exception {cap!r}: a target class must use it, so the exception is stale")
+            elif "." not in cap and any(u.split(".", 1)[0] == cap for u in used):
+                problems.append(f"exception {cap!r}: a target class must use one of its tools, so the exception is stale")
+    for cap in sorted(seen):
+        if "." in cap and cap.split(".", 1)[0] in seen:
+            problems.append(f"exception {cap!r}: its whole server is already excepted, so the entry is stale")
+    return problems
+
+
 def validate(data: dict, graph) -> list[str]:
     problems: list[str] = []
-    vocab = list(data.get("classes") or [])
-    no_target = dict(data.get("no_target") or {})
+    vocab = list((data.get("class_matrix") or {}).keys())
     targets = data.get("targets") or []
     seen_names: set[str] = set()
     seen_ports: set[int] = set()
-    covered: set[str] = set()
 
     for i, t in enumerate(targets):
         name = t.get("name") or f"#{i}"
@@ -125,17 +253,10 @@ def validate(data: dict, graph) -> list[str]:
         for cls in t.get("classes") or []:
             if cls not in vocab:
                 problems.append(f"target {name}: class {cls!r} not in the class vocabulary")
-            covered.add(cls)
         for cap in t.get("capabilities") or []:
             if not capability_exists(cap, graph):
                 problems.append(f"target {name}: capability {cap!r} is unknown to wiring_graph")
 
-    for cls in vocab:
-        if cls in covered and cls in no_target:
-            problems.append(f"class {cls}: has a target AND a no_target entry")
-        if cls not in covered and cls not in no_target:
-            problems.append(f"class {cls}: no target and no no_target reason")
-    for cls in no_target:
-        if cls not in vocab:
-            problems.append(f"no_target {cls}: not in the class vocabulary")
+    problems += validate_matrix(data, graph)
+    problems += validate_full_run_exceptions(data, graph)
     return sorted(problems)
