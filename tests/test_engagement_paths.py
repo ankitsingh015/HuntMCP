@@ -650,3 +650,53 @@ def test_resolve_dir_env_override_wins_over_active_target(tmp_path, monkeypatch)
     assert result == override_dir
     assert result != os.path.join(root, "example-com", "downloads")
     assert os.path.isdir(override_dir)
+
+
+# #163 follow-up (Q5): the pointer file's content becomes a path component
+# for audit.jsonl, flow_trace.jsonl, engagement.yaml, budget state, etc. A
+# pointer that is not a slug set_active_target() could have written (e.g.
+# "../../tmp/x" or "/etc") must never resolve outside the engagements root,
+# must not fall back to the legacy repo-root engagement.yaml, and must not
+# raise (modules resolve at import time inside the scope gate). It resolves
+# to a quarantine slug that holds no engagement.yaml -> the gate fails closed.
+
+_BAD_POINTERS = ["../../tmp/x", "..", "/etc", "a/b", "Bentley.com", "x y", "foo/../bar", "-lead", "a--b"]
+
+
+@pytest.mark.parametrize("bad", _BAD_POINTERS)
+def test_get_active_target_quarantines_a_non_slug_pointer(tmp_path, bad):
+    pointer = tmp_path / ".active-engagement"
+    pointer.write_text(bad)
+    assert engagement_paths.get_active_target(str(pointer)) == engagement_paths.INVALID_POINTER_SLUG
+
+
+@pytest.mark.parametrize("bad", _BAD_POINTERS)
+def test_resolve_never_returns_a_path_outside_the_engagements_root(tmp_path, bad):
+    pointer = tmp_path / ".active-engagement"
+    pointer.write_text(bad)
+    root = tmp_path / "engagements"
+    path = engagement_paths.resolve("audit.jsonl", pointer_path=str(pointer), engagements_root=str(root),
+                                    legacy_default=str(tmp_path / "legacy-audit.jsonl"))
+    assert os.path.realpath(path).startswith(os.path.realpath(str(root)) + os.sep)
+    assert engagement_paths.INVALID_POINTER_SLUG in path
+
+
+def test_slugify_can_never_produce_the_quarantine_slug():
+    for t in ("_invalid-active-pointer", "invalid active pointer", "_x_"):
+        assert engagement_paths.slugify(t) != engagement_paths.INVALID_POINTER_SLUG
+
+
+@pytest.mark.parametrize("good", ["bentley-com", "19pine-ai", "unnamed-target", "lab-local", "a"])
+def test_get_active_target_accepts_every_slug_slugify_can_produce(tmp_path, good):
+    pointer = tmp_path / ".active-engagement"
+    pointer.write_text(good + "\n")
+    assert engagement_paths.get_active_target(str(pointer)) == good
+    assert engagement_paths.slugify(good) == good
+
+
+def test_set_active_target_output_always_passes_validation(tmp_path):
+    pointer = tmp_path / ".active-engagement"
+    root = tmp_path / "engagements"
+    for target in ("https://www.Bentley.com:443/x?y", "10.88.0.5", "api.example.org", "!!!"):
+        slug = engagement_paths.set_active_target(target, str(pointer), str(root), force=True)
+        assert engagement_paths.get_active_target(str(pointer)) == slug

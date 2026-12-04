@@ -70,3 +70,83 @@ def test_capability_utilization_module_is_offline_read_only():
     forbidden = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard", "budget_guard"]
     for name in forbidden:
         assert name not in src, f"capability_utilization.py must not reference {name!r}"
+
+
+# ---------------------------------------------------------------------------
+# #163 step 0: flow_trace.jsonl (names-only PostToolUse trace) makes pure-
+# Python MCP tools, skills and agent spawns visible -- audit.jsonl cannot.
+# ---------------------------------------------------------------------------
+
+def _flow_trace(tmp_path, entries):
+    path = str(tmp_path / "flow_trace.jsonl")
+    with open(path, "w") as f:
+        f.writelines(json.dumps(e) + "\n" for e in entries)
+        f.write("not json\n")  # a torn/garbage line is skipped, not fatal
+    return path
+
+
+def test_flow_trace_counts_pure_python_mcp_tools_skills_and_agents(tmp_path):
+    audit = _audit_log(tmp_path, [])
+    trace = _flow_trace(tmp_path, [
+        {"kind": "mcp_tool", "name": "mcp__idor-mcp__sweep_idor", "server": "idor-mcp", "tool": "sweep_idor"},
+        {"kind": "mcp_tool", "name": "mcp__idor-mcp__sweep_idor", "server": "idor-mcp", "tool": "sweep_idor"},
+        {"kind": "skill", "name": "xss"},
+        {"kind": "agent_spawn", "name": "recon-agent"},
+        {"kind": "builtin", "name": "Bash"},
+    ])
+    report = capability_utilization.compute_utilization(audit_log_path=audit, flow_trace_path=trace)
+    flow = report["flow"]
+    assert flow["mcp_tools"]["by_name"]["mcp__idor-mcp__sweep_idor"] == 2
+    assert "mcp__idor-mcp__sweep_idor" not in flow["mcp_tools"]["never_used"]
+    assert "mcp__browser-mcp__start_ui_walk" in flow["mcp_tools"]["never_used"]
+    assert flow["skills"]["by_name"]["xss"] == 1
+    assert "xss" not in flow["skills"]["never_used"]
+    assert "ssrf" in flow["skills"]["never_used"]
+    assert flow["agents"]["by_name"]["recon-agent"] == 1
+    assert "scan-agent" in flow["agents"]["never_used"]
+    assert flow["builtin"] == {"Bash": 1}
+    # the audit-log half of the report is unchanged
+    assert "nuclei" in report["never_used"]
+
+
+def test_flow_trace_inventory_is_derived_from_the_repo(tmp_path):
+    audit = _audit_log(tmp_path, [])
+    report = capability_utilization.compute_utilization(
+        audit_log_path=audit, flow_trace_path=str(tmp_path / "missing.jsonl"))
+    import wiring_graph
+    g = wiring_graph.load()
+    flow = report["flow"]
+    assert set(flow["skills"]["by_name"]) == g.skills
+    assert set(flow["agents"]["by_name"]) == set(g.agents)
+    expected = {f"mcp__{s}__{t}" for s, tools in g.mcp_tools.items() for t in tools}
+    assert set(flow["mcp_tools"]["by_name"]) == expected
+    assert flow["trace_found"] is False
+
+
+def test_flow_trace_names_outside_inventory_are_reported_separately(tmp_path):
+    audit = _audit_log(tmp_path, [])
+    trace = _flow_trace(tmp_path, [
+        {"kind": "mcp_tool", "name": "mcp__burp__send_http1_request"},
+        {"kind": "skill", "name": "superpowers:brainstorming"},
+        {"kind": "agent_spawn", "name": "general-purpose"},
+    ])
+    flow = capability_utilization.compute_utilization(audit_log_path=audit, flow_trace_path=trace)["flow"]
+    assert flow["unregistered_seen"] == {
+        "mcp_tool": {"mcp__burp__send_http1_request": 1},
+        "skill": {"superpowers:brainstorming": 1},
+        "agent_spawn": {"general-purpose": 1},
+    }
+    assert "mcp__burp__send_http1_request" not in flow["mcp_tools"]["by_name"]
+
+
+def test_unreadable_wiring_graph_keeps_the_audit_log_half(tmp_path, monkeypatch):
+    import wiring_graph
+
+    def boom(*a, **k):
+        raise ValueError("bad frontmatter")
+    monkeypatch.setattr(wiring_graph, "load", boom)
+    audit = _audit_log(tmp_path, [{"tool": "nuclei", "duration_ms": 1}])
+    report = capability_utilization.compute_utilization(
+        audit_log_path=audit, flow_trace_path=str(tmp_path / "none.jsonl"))
+    assert report["by_tool"]["nuclei"] == 1
+    assert "wiring graph unreadable" in report["flow"]["error"]

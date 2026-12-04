@@ -619,6 +619,19 @@ _PROTECTED_RELATIVE_PATHS = (
     # #164: decides how the human-only UI-walk Pass-2 grant file is parsed --
     # an agent editing it could make load_grant() always return a grant.
     "mcp-servers/ui_walk_grant.py",
+    # #163 Q3: every other repo file a registered hook EXECUTES. Editing one
+    # runs the editor's code inside this gate (engagement_paths decides which
+    # engagement.yaml is the scope; file_lock/redact run on every call) or
+    # inside the PostToolUse trace hook, whose own file writes this gate
+    # never sees. tests/test_hook_tamper_resistance.py derives this set from
+    # the real hook processes and fails if a new import is left out.
+    # data/.active-engagement stays unprotected on purpose (switching
+    # engagements is normal hunting); its content is validated instead.
+    "mcp-servers/engagement_paths.py",
+    "mcp-servers/file_lock.py",
+    "mcp-servers/redact.py",
+    "scripts/hooks/flow_trace_hook.py",
+    "mcp-servers/flow_trace.py",
 )
 
 

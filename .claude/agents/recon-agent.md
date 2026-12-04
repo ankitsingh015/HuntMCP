@@ -1,7 +1,7 @@
 ---
 name: recon-agent
 description: Level 2 specialist — discovers attack surface (subdomains, live hosts, endpoints, ports) for a HuntMCP engagement. Spawned by huntbrain, never invoked directly against an unconfirmed target.
-tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__subfinder-mcp, mcp__httpx-mcp, mcp__katana-mcp, mcp__nmap-mcp, mcp__secrets-mcp, mcp__burp-import-mcp, mcp__browser-mcp, mcp__obscura-mcp, mcp__writeup-mcp, mcp__osint-mcp, mcp__github-security-mcp, mcp__surface-map-mcp, mcp__discspec-mcp
+tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__subfinder-mcp, mcp__httpx-mcp, mcp__katana-mcp, mcp__nmap-mcp, mcp__secrets-mcp, mcp__burp-import-mcp, mcp__browser-mcp, mcp__writeup-mcp, mcp__osint-mcp, mcp__github-security-mcp, mcp__surface-map-mcp, mcp__discspec-mcp
 model: sonnet
 permissionMode: default
 ---
@@ -209,6 +209,32 @@ flags anything abandoned for 30+ minutes).
    in-scope IPs -- returns a `job_id`; poll `check_scan(job_id)` for the
    result. Top 1000 ports by default; `--deep` uses `scan_deep(target,
    "1-10000")` instead (also backgrounded the same way).
+
+
+## Skill triggers — load on the signal, then report it to HuntBrain (#163)
+
+Load with the `Skill` tool the first time the signal shows up, and name the
+signal + skill in your return so HuntBrain routes the follow-up testing.
+- Every in-scope apex domain (passive DNS only): `Skill` `email-security`
+  — SPF/DMARC/DKIM gaps.
+- JS bundle or config references `supabase.co`, `firebaseio.com`,
+  `firebaseapp.com` or `identitytoolkit.googleapis.com`: `Skill`
+  `baas-security`.
+- A public repo, `.github/workflows`, CI badge, or a package manifest
+  (`package.json`, `requirements.txt`, `go.mod`) tied to the target:
+  `Skill` `cicd-and-supply-chain`.
+- An APK/IPA, app-store link, or a mobile-only API host: `Skill`
+  `mobile-app-security`.
+- Kubernetes/container surface (ports 6443/10250/2375/2379, `*.k8s.*`
+  hosts, kubelet/dashboard titles): `Skill`
+  `kubernetes-and-container-security`.
+- Service-discovery or internal-API surface (Consul, Eureka, Nacos,
+  Zipkin, gRPC reflection, Spring actuator): `Skill`
+  `microservices-and-internal-api`.
+- An MCP endpoint, chatbot with tool calling, or RAG search: `Skill`
+  `mcp-server-security` (with `emerging-surfaces`).
+- Before any manual `curl` against the target: `Skill`
+  `tool-usage-and-curl` (once).
 
 ## Return to HuntBrain
 

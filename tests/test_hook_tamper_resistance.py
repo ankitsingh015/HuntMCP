@@ -914,3 +914,96 @@ def test_main_allows_notes_that_merely_mention_the_grant_file(monkeypatch, tmp_p
 def test_main_still_blocks_writes_into_the_grant_file(monkeypatch, tmp_path, make_cmd):
     path = _active_grant_path(monkeypatch, tmp_path)
     assert _run_main(monkeypatch, {"tool_name": "Bash", "tool_input": {"command": make_cmd(path)}}) == 2
+
+
+# #163 Q3: any repo file a registered hook EXECUTES is part of the enforcement
+# boundary -- an agent that edits it gets its code run inside the scope gate
+# (making it allow anything) or inside the PostToolUse trace hook (which runs
+# with the user's rights and could rewrite protected files directly, since a
+# hook's own file writes are not tool calls the gate sees). Derived at test
+# time by running each hook registered in .claude/settings.json in a real
+# subprocess, so a future new import cannot slip in unprotected.
+
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+
+_PROBE = r"""
+import json, os, runpy, sys, io
+root, script = sys.argv[1], sys.argv[2]
+sys.stdin = io.TextIOWrapper(io.BytesIO(b'{"tool_name": "Read", "tool_input": {"file_path": "x"}}'))
+mod = runpy.run_path(script, run_name="hook_probe")
+try:
+    mod["main"]()
+except SystemExit:
+    pass
+files = sorted({os.path.relpath(os.path.realpath(m.__file__), root)
+                for m in list(sys.modules.values())
+                if getattr(m, "__file__", None)
+                and os.path.realpath(m.__file__).startswith(root + os.sep)
+                # third-party packages in the repo venv are not repo code
+                and not os.path.relpath(os.path.realpath(m.__file__), root).startswith(".venv" + os.sep)})
+print(json.dumps(files))
+"""
+
+
+def _registered_hook_scripts() -> set[str]:
+    settings = json.load(open(os.path.join(REPO_ROOT, ".claude", "settings.json")))
+    scripts = set()
+    for entries in settings.get("hooks", {}).values():
+        for entry in entries:
+            for h in entry.get("hooks", []):
+                for tok in h.get("command", "").split():
+                    if tok.endswith(".py"):
+                        scripts.add(tok.replace("${CLAUDE_PROJECT_DIR:-.}/", ""))
+    return scripts
+
+
+def test_every_repo_file_a_registered_hook_executes_is_protected(tmp_path):
+    scripts = _registered_hook_scripts()
+    assert "scripts/hooks/scope_gate_hook.py" in scripts
+    assert "scripts/hooks/flow_trace_hook.py" in scripts
+    env = dict(os.environ)
+    env.update({
+        "HUNTMCP_ACTIVE_POINTER": str(tmp_path / ".not-active"),
+        "HUNTMCP_FLOW_TRACE": str(tmp_path / "flow_trace.jsonl"),
+        "HUNTMCP_AUDIT_LOG": str(tmp_path / "audit.jsonl"),
+    })
+    protected = set(hook._PROTECTED_RELATIVE_PATHS)
+    executed_all = set()
+    for script in sorted(scripts):
+        proc = subprocess.run(
+            [sys.executable, "-c", _PROBE, REPO_ROOT, os.path.join(REPO_ROOT, script)],
+            capture_output=True, text=True, env=env, timeout=30, check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        executed = set(json.loads(proc.stdout.strip().splitlines()[-1])) | {script}
+        executed_all |= executed
+        missing = sorted(executed - protected)
+        assert not missing, (
+            f"{script} executes repo file(s) that are NOT in "
+            f"scope_gate_hook._PROTECTED_RELATIVE_PATHS: {missing}. An agent "
+            "editing one of these could run code inside the hook."
+        )
+    # Sanity: the probe really followed the trace hook into its lazy import.
+    assert "mcp-servers/flow_trace.py" in executed_all
+
+
+def test_main_blocks_edit_of_files_the_hooks_execute(monkeypatch):
+    for rel in (
+        "mcp-servers/engagement_paths.py", "mcp-servers/file_lock.py",
+        "mcp-servers/redact.py", "mcp-servers/flow_trace.py",
+        "scripts/hooks/flow_trace_hook.py",
+    ):
+        payload = {"tool_name": "Edit", "tool_input": {
+            "file_path": rel, "old_string": "x", "new_string": "y",
+        }}
+        assert _run_main(monkeypatch, payload) == 2, f"{rel} should be protected"
+
+
+def test_active_engagement_pointer_stays_unprotected(monkeypatch):
+    """Switching engagements writes data/.active-engagement during normal
+    hunting; protecting it would add a human confirm to every switch. Its
+    content is validated instead (engagement_paths, #163 Q5)."""
+    payload = {"tool_name": "Write", "tool_input": {
+        "file_path": os.path.join(REPO_ROOT, "data", ".active-engagement"), "content": "x"}}
+    assert _run_main(monkeypatch, payload) == 0
