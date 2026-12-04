@@ -173,14 +173,70 @@ unnecessarily — it happens ONCE per engagement, not before every tool call.**
    testing) until they do.
 6. Before every specialist spawn (including a retry, and especially a
    future dynamic specialist like a jwt-agent/graphql-agent): run
-   `scripts/check-work.sh active <host>` first — if the same agent is
-   already `in_progress` on that host, don't spawn a duplicate, wait for it
-   or check why it's stuck. Then `scripts/check-work.sh start <agent>
-   <host> "<task>"` right before spawning, and `scripts/check-work.sh
-   complete <work_id> "<one-line outcome>"` right after it returns. This
-   registry lives on disk specifically so it survives a context
-   compaction mid-engagement — your own memory of "did I already spawn
-   this" isn't reliable enough to depend on for a long run.
+   `scripts/check-work.sh claim <agent> <host> "<task>"` — an atomic
+   check-and-start deduped on (agent, host, task). The task label is
+   `<prefix>` or `<prefix>:<short detail>`, and each roster agent has fixed
+   prefixes (anything else exits 5 with `INVALID LABEL`):
+   `recon-agent`: `recon`, `ui-walk`;
+   `scan-agent`: `scan`;
+   `chain-planner`: `chain`;
+   `exploit-agent`: `exploit`, `canary`, `mutation`;
+   `report-agent`: `report`.
+   Examples: `recon`, `scan:nuclei`, `exploit:C1`, `canary:app.example.com`.
+   A future dynamic specialist (jwt-agent, graphql-agent, ...) has no fixed
+   prefix — give it a short label and reuse that exact label on a retry.
+   Keep the detail part short and stable too, so a retry of the same work
+   uses the same label. It prints a work_id, or exits 3 with
+   `DUPLICATE: <work_id>` when that same agent is already `in_progress` on
+   that same host for that same task — then do NOT spawn it again; check on
+   the existing one (`scripts/check-work.sh active <host>`) instead. A
+   different host or a different task is never a duplicate and never a
+   reason to wait. Run `scripts/check-work.sh complete <work_id> "<one-line
+   outcome>"` after it returns. This registry lives on disk specifically so
+   it survives a context compaction mid-engagement — your own memory of
+   "did I already spawn this" isn't reliable enough to depend on for a long
+   run.
+
+### Parallel fan-out — independent specialists go out together (#162)
+
+The harness runs several `Agent` calls concurrently only when they are in
+the same message; one `Agent` call per message is strictly one-at-a-time.
+So whenever you have two or more specialist spawns that are independent of
+each other, send all of their `Agent` calls in ONE assistant message:
+
+- Claim them all first, in one Bash call — one labeled line per spawn, so
+  each work_id maps to its spawn unambiguously:
+  `echo "recon a.example.com: $(scripts/check-work.sh claim recon-agent a.example.com "recon" 2>&1)"; echo "recon b.example.com: $(scripts/check-work.sh claim recon-agent b.example.com "recon" 2>&1)"`.
+  Drop any line that says `DUPLICATE`, then put every remaining `Agent`
+  call in a single message. Complete each work_id as its result comes back.
+- Fan-out is bounded: at most 3 claimed spawns may be live at once
+  (`HUNTMCP_MAX_PARALLEL_SPAWNS`). A claim beyond that exits 4 with `BUSY` —
+  that spawn is not refused, only deferred: keep it queued and claim it
+  again as soon as one of the running ones completes. Because of this,
+  always complete a work_id the moment its result comes back, or it holds a
+  slot until it goes stale. If a claim says BUSY and some of the work_ids it
+  lists are not running from this session (claims left behind by a crash,
+  or by a context compaction before `complete` ran — you have no `Agent`
+  call outstanding for them), release each with `scripts/check-work.sh
+  complete <work_id> "abandoned"` and claim again; never wait on work
+  nothing is running.
+- Independent means neither needs the other's output: recon-agent on two
+  separate in-scope hosts; scan-agent on one host while recon-agent maps
+  another; exploit-agent on candidates for host A while scan-agent covers
+  host B; a read-only recon pass alongside a scan of already-mapped surface.
+- When one spawn depends on another's output (scan-agent needs recon's live
+  hosts, chain-planner needs scan's candidates, exploit-agent needs both,
+  report-agent needs confirmed findings), keep that order: spawn the
+  dependent one only after the one it needs returns.
+- Never run two specialists doing state-changing testing against the same
+  host at the same time — their writes and read-backs would interfere
+  (canary submits, non-GET mutation, race tests, anything under the
+  `ui-walk-authorized.yaml` grant). Read-only work on that host can still
+  run alongside.
+- Parallelism never trades away depth: every spawn still gets its full
+  brief (scope, inventory paths, credentials by reference, the relevant
+  skills/phase sections), exactly as it would if spawned alone. Budget,
+  rate limits and the scope gate still apply to each subagent unchanged.
 
 ### Multi-target hunting — one company per chat, state that never mixes
 
