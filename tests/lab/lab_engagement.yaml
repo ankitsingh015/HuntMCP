@@ -1,0 +1,21 @@
+# The lab's own engagement (slug: huntmcp-lab). LOCALHOST ONLY. lab-up copies this
+# to data/engagements/huntmcp-lab/engagement.yaml (gitignored runtime state).
+# No bypass: the scope gate, budget guard and per-request rate floor stay on, and
+# no state-change class is pre-authorized.
+target: huntmcp-lab
+in_scope:
+  - 127.0.0.1
+  - localhost
+  - "*.localhost"
+  # Container-target aliases: resolvable only inside the --internal lab network.
+  - hm-lab-juice-shop
+  - hm-lab-mock-idp
+  - hm-lab-injection
+  - hm-lab-schema
+out_of_scope: []
+program_url: https://github.com/ankitsingh015/HuntMCP/issues/163
+authorized_on: "2026-12-04"
+min_request_interval_s: 0.05
+notes: |
+  Local wiring/coverage lab only. Every target binds 127.0.0.1. Never add a
+  non-loopback host here.

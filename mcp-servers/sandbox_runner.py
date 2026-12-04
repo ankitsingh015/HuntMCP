@@ -319,7 +319,7 @@ def _ensure_group_accessible(path: str) -> None:
 # it -- it is one generic "join my throwaway test-harness network"
 # knob, never renamed per-fixture, to avoid multiplying near-identical
 # mechanisms for what is the same concept each time.
-_BENCH_NETWORK_PREFIXES = ("huntmcp-bench-net-", "huntmcp-schema-net-")
+_BENCH_NETWORK_PREFIXES = ("huntmcp-bench-net-", "huntmcp-schema-net-", "huntmcp-lab-net-")
 
 
 def _validate_bench_network(value: str) -> str:

@@ -79,11 +79,8 @@ _TEST_CAP = 2
 def _podman_and_image_available() -> bool:
     if not shutil.which("podman"):
         return False
-    result = subprocess.run(
-        ["podman", "image", "exists", sandbox_runner.SANDBOX_IMAGE],
-        capture_output=True, timeout=10,
-    )
-    return result.returncode == 0
+    import podman_probe
+    return podman_probe.image_exists(sandbox_runner.SANDBOX_IMAGE)
 
 
 requires_sandbox_and_templates = pytest.mark.skipif(

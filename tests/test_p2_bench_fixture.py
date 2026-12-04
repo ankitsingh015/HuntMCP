@@ -45,11 +45,8 @@ def _podman_and_image_available() -> bool:
         return False
     sys.path.insert(0, os.path.join(ROOT, "mcp-servers"))
     import sandbox_runner
-    result = subprocess.run(
-        ["podman", "image", "exists", sandbox_runner.SANDBOX_IMAGE],
-        capture_output=True, timeout=10,
-    )
-    return result.returncode == 0
+    import podman_probe
+    return podman_probe.image_exists(sandbox_runner.SANDBOX_IMAGE)
 
 
 requires_podman = pytest.mark.skipif(
