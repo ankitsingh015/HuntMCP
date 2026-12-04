@@ -14,8 +14,18 @@ conversation context.
 State is per-engagement, reset alongside engagement.yaml/budget.json.
 
 CLI usage (what HuntBrain runs via Bash around each specialist spawn):
+    python3 mcp-servers/work_registry.py claim <agent> <host> <task>
+        -> atomic dedup-then-start keyed on (agent, host, task): prints a
+           work_id (exit 0), or "DUPLICATE: <work_id>" on stderr (exit 3)
+           when that same triple is already live, or "BUSY: ..." (exit 4)
+           when MAX_PARALLEL_SPAWNS (default 3) claims are already live, or
+           "INVALID LABEL: ..." (exit 5) when a known agent's task label
+           doesn't use one of its TASK_PREFIXES ("<prefix>[:<detail>]").
+           Independent hosts/tasks
+           never block each other, so HuntBrain can claim several and fan
+           them out in one message (#162).
     python3 mcp-servers/work_registry.py start <agent> <host> [task]
-        -> prints a work_id
+        -> prints a work_id (unconditional; no dedup check)
     python3 mcp-servers/work_registry.py complete <work_id> [outcome]
     python3 mcp-servers/work_registry.py active [host]
         -> JSON list of in-progress work, optionally filtered by host --
@@ -53,6 +63,31 @@ DEFAULT_PATH = engagement_paths.resolve("work-registry.json", override_env="HUNT
 # included) while still letting a session recover from a dead lock
 # within the same sitting instead of needing a manual registry reset.
 STALE_AFTER_SECONDS = int(os.getenv("HUNTMCP_WORK_STALE_AFTER_S", str(2 * 60 * 60)))
+
+# Bounded fan-out (#162): at most this many specialist spawns made through
+# claim_work() may be live at once. A small fixed width keeps parallel
+# fan-out from burning the engagement budget or piling concurrent load on a
+# target; fanout.py's own start_work() rows are not spawns and don't count.
+# A spawn that runs past STALE_AFTER_SECONDS stops counting, like any stale
+# entry. A non-integer value falls back to 3 rather than breaking every
+# importer (fanout.py / nuclei-mcp).
+try:
+    MAX_PARALLEL_SPAWNS = max(1, int(os.getenv("HUNTMCP_MAX_PARALLEL_SPAWNS", "3")))
+except ValueError:
+    MAX_PARALLEL_SPAWNS = 3
+
+# Task labels for the fixed roster (#162): "<prefix>" or "<prefix>:<free
+# detail>", prefix from this agent's set. Dedup keys on the label, so a fixed
+# prefix stops a retry after context compaction drifting from "recon" to
+# "recon pass" and slipping past the duplicate check. Any agent not listed
+# (a future dynamic specialist) keeps a free-text label.
+TASK_PREFIXES: dict[str, frozenset[str]] = {
+    "recon-agent": frozenset({"recon", "ui-walk"}),
+    "scan-agent": frozenset({"scan"}),
+    "chain-planner": frozenset({"chain"}),
+    "exploit-agent": frozenset({"exploit", "canary", "mutation"}),
+    "report-agent": frozenset({"report"}),
+}
 
 
 def _resolve_path(path: str | None) -> str:
@@ -95,6 +130,88 @@ def start_work(agent: str, host: str, task: str = "", path: str | None = None) -
     return work_id
 
 
+def _norm(value: str) -> str:
+    return " ".join((value or "").split()).lower()
+
+
+def _norm_label(task: str) -> str:
+    """Normalized task label: whitespace collapsed, lowercased, and spaces
+    around the first ':' dropped ("SCAN : Nuclei" -> "scan:nuclei");
+    "scan:" with an empty detail is just "scan"."""
+    label = _norm(task)
+    if ":" in label:
+        prefix, detail = label.split(":", 1)
+        prefix, detail = prefix.strip(), detail.strip()
+        label = f"{prefix}:{detail}" if detail else prefix
+    return label
+
+
+def label_problem(agent: str, task: str) -> list[str] | None:
+    """None when `task` is an acceptable label for `agent`, else the sorted
+    list of prefixes that agent must use."""
+    allowed = TASK_PREFIXES.get(_norm(agent))
+    if allowed is None:
+        return None
+    if _norm_label(task).split(":", 1)[0] in allowed:
+        return None
+    return sorted(allowed)
+
+
+def _is_live(entry: dict, now: float) -> bool:
+    return entry["status"] == "in_progress" and (now - entry["started_at"]) < STALE_AFTER_SECONDS
+
+
+def claim_work(agent: str, host: str, task: str, path: str | None = None) -> dict:
+    """Atomic check-and-start, deduped on (agent, host, task) (#162).
+
+    Returns {"claimed": False, "invalid_label": True, "allowed": [...]}
+    when a known agent's label doesn't start with one of its TASK_PREFIXES
+    (nothing is recorded), {"claimed": True, "work_id": id} for new work,
+    {"claimed": False, "duplicate_of": id} when a live entry with the same
+    normalized triple exists (checked first: never spawn it at all), or
+    {"claimed": False, "busy": True, "active": [ids]} when
+    MAX_PARALLEL_SPAWNS claims are already live (spawn it after one of
+    those completes). The check and the write happen under one
+    file lock, so concurrent claims for the same triple yield exactly one
+    winner -- needed once HuntBrain claims several spawns back to back
+    before fanning them out in a single message. A different host, agent or
+    task is never blocked; a completed or stale entry no longer counts."""
+    allowed = label_problem(agent, task)
+    if allowed is not None:
+        return {"claimed": False, "invalid_label": True, "allowed": allowed}
+    path = _resolve_path(path)
+    key = (_norm(agent), _norm(host), _norm_label(task))
+    with file_lock.locked(path):
+        state = _load(path)
+        now = time.time()
+        for wid, entry in state.items():
+            if _is_live(entry, now) and (
+                _norm(entry["agent"]), _norm(entry["host"]), _norm_label(entry.get("task", ""))
+            ) == key:
+                return {"claimed": False, "duplicate_of": wid}
+        live_spawns = [
+            wid for wid, entry in state.items()
+            if entry.get("kind") == "spawn" and _is_live(entry, now)
+        ]
+        if len(live_spawns) >= MAX_PARALLEL_SPAWNS:
+            return {"claimed": False, "busy": True, "active": live_spawns}
+        work_id = uuid.uuid4().hex[:8]
+        while work_id in state:
+            work_id = uuid.uuid4().hex[:8]
+        state[work_id] = {
+            "agent": agent,
+            "host": host,
+            "task": task,
+            "status": "in_progress",
+            "started_at": now,
+            "completed_at": None,
+            "outcome": None,
+            "kind": "spawn",
+        }
+        _save(state, path)
+    return {"claimed": True, "work_id": work_id}
+
+
 def complete_work(work_id: str, outcome: str = "", path: str | None = None) -> bool:
     path = _resolve_path(path)
     with file_lock.locked(path):
@@ -127,12 +244,9 @@ def list_active_work(host: str | None = None, path: str | None = None) -> list[d
     with file_lock.locked(path):
         state = _load(path)
     now = time.time()
-    items = [
-        dict(id=k, **v) for k, v in state.items()
-        if v["status"] == "in_progress" and (now - v["started_at"]) < STALE_AFTER_SECONDS
-    ]
+    items = [dict(id=k, **v) for k, v in state.items() if _is_live(v, now)]
     if host:
-        items = [i for i in items if i["host"] == host]
+        items = [i for i in items if _norm(i["host"]) == _norm(host)]
     return items
 
 
@@ -145,11 +259,32 @@ def list_all_work(path: str | None = None) -> list[dict]:
 
 def _cli() -> None:
     if len(sys.argv) < 2:
-        print("usage: work_registry.py <start|complete|active|all> ...", file=sys.stderr)
+        print("usage: work_registry.py <claim|start|complete|active|all> ...", file=sys.stderr)
         sys.exit(2)
 
     cmd = sys.argv[1]
-    if cmd == "start":
+    if cmd == "claim":
+        if len(sys.argv) < 5 or not sys.argv[4].strip():
+            print("usage: work_registry.py claim <agent> <host> <task>", file=sys.stderr)
+            sys.exit(2)
+        result = claim_work(sys.argv[2], sys.argv[3], sys.argv[4])
+        if result.get("invalid_label"):
+            print(f"INVALID LABEL: {sys.argv[4]!r} for {sys.argv[2]} -- use one of "
+                  f"{', '.join(result['allowed'])}, optionally as '<prefix>:<detail>'",
+                  file=sys.stderr)
+            sys.exit(5)
+        if result.get("busy"):
+            print(f"BUSY: {len(result['active'])} spawns already live (max {MAX_PARALLEL_SPAWNS}: "
+                  f"{', '.join(result['active'])}) -- spawn ({sys.argv[2]}, {sys.argv[3]}, "
+                  f"{sys.argv[4]!r}) after one of them completes", file=sys.stderr)
+            sys.exit(4)
+        if not result["claimed"]:
+            print(f"DUPLICATE: {result['duplicate_of']} already in_progress for "
+                  f"({sys.argv[2]}, {sys.argv[3]}, {sys.argv[4]!r}) -- do not spawn it again",
+                  file=sys.stderr)
+            sys.exit(3)
+        print(result["work_id"])
+    elif cmd == "start":
         if len(sys.argv) < 4:
             print("usage: work_registry.py start <agent> <host> [task]", file=sys.stderr)
             sys.exit(2)
