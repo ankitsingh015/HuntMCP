@@ -1,0 +1,204 @@
+# #163 step 2 -- the local wiring lab manifest (one source of truth).
+#
+# WIRING/COVERAGE lab: it exists to prove every capability gets reached, not to
+# grade detection. It is separate from the protected detection benchmarks
+# (.claude/rules/benchmarks.md) and holds no answer key.
+#
+# Rules: every target binds 127.0.0.1 only. `host` is the name a tool is told
+# to use (127.0.0.1, localhost or *.localhost -- all loopback). Container images
+# are pinned by tag; fixtures are existing tests/fixtures apps served on a fixed
+# port by tests/lab/serve_fixture.py.
+#
+# `capabilities` use names scripts/wiring_graph knows: an MCP server
+# (`idor-mcp`), one of its tools (`idor-mcp.sweep_idor`), a skill (`xss`) or an
+# agent (`recon-agent`). Step 3 picks "capability -> fixture" from this file.
+version: 1
+
+# Vuln-class vocabulary. Every class must have a target below OR a reason in
+# no_target -- a silent gap is a test failure.
+classes:
+  - sqli
+  - xss-reflected
+  - xss-stored
+  - idor
+  - bola-two-account
+  - broken-access-control
+  - mass-assignment
+  - jwt
+  - sso-oauth
+  - graphql
+  - openapi-schema
+  - file-upload
+  - xxe
+  - path-traversal
+  - ssrf
+  - open-redirect
+  - csrf-cors
+  - race-condition
+  - cache-poisoning
+  - info-disclosure
+  - prompt-injection-from-target
+  - request-smuggling
+  - websocket-rpc
+  - subdomain-takeover
+  - email-security
+  - cloud-misconfig
+  - oob-blind-callback
+
+no_target:
+  request-smuggling: tests/fixtures/ui_walk_target/smuggle_server.py is a raw-socket server (not ThreadingHTTPServer), so serve_fixture cannot pin it yet; the browser-mcp smuggling probe is only covered by its own pytest.
+  websocket-rpc: no DDP/WebSocket-RPC fixture exists (ws-rpc-mcp).
+  subdomain-takeover: needs real DNS; nothing loopback can model it.
+  email-security: needs DNS/SMTP records; nothing loopback can model it.
+  cloud-misconfig: needs a cloud account/emulator (aws/gcp/azure post-exploit servers are opt-in).
+  oob-blind-callback: oob-mcp wraps interactsh-client, which needs the external interactsh service; not local-only.
+
+targets:
+  - name: juice-shop
+    kind: container
+    image: docker.io/bkimminich/juice-shop:v19.2.1
+    container_port: 3000
+    host: 127.0.0.1
+    port: 13000
+    health: {path: /rest/admin/application-version}
+    classes: [sqli, xss-reflected, xss-stored, idor, broken-access-control, mass-assignment,
+              jwt, file-upload, xxe, path-traversal, ssrf, open-redirect, info-disclosure, csrf-cors]
+    capabilities: [httpx-mcp, katana-mcp, nmap-mcp, nuclei-mcp, sqlmap-mcp, dalfox-mcp, ffuf-mcp,
+                   katana-mcp.crawl, nmap-mcp.scan_ports, ffuf-mcp.fuzz_directory, sqlmap-mcp.test_injection,
+                   secrets-mcp, idor-mcp, browser-mcp,
+                   recon-agent, scan-agent, exploit-agent,
+                   injection-and-rce, xss, access-control-and-idor, file-upload-and-traversal,
+                   xxe, ssrf, open-redirect, auth-and-session, information-disclosure,
+                   csrf-cors-origin]
+
+  - name: mock-idp
+    kind: container
+    image: ghcr.io/navikt/mock-oauth2-server:2.1.10
+    container_port: 8080
+    env: {JSON_CONFIG: '{"interactiveLogin":true}'}
+    host: localhost
+    port: 18081
+    health: {path: /default/.well-known/openid-configuration}
+    classes: [sso-oauth]
+    capabilities: [browser-mcp.capture_oauth_redirect, browser-mcp.start_capture,
+                   browser-mcp.refresh_session, auth-and-session]
+
+  - name: authz
+    kind: fixture
+    fixture: authz
+    args: {mode: vulnerable}
+    host: 127.0.0.1
+    port: 18082
+    health: {path: /authz/catalog/health}
+    classes: [idor, bola-two-account, broken-access-control]
+    capabilities: [idor-mcp.sweep_idor, idor-mcp.replay_authz_matrix, idor-mcp.replay_authz_two_step,
+                   idor-mcp.guess_idor, access-control-and-idor]
+
+  - name: injection
+    # Containerized (#163 step 3, narrow A) so sandboxed tools can reach it by
+    # alias hm-lab-injection:8000; also published on host 127.0.0.1:18083.
+    kind: container
+    image: docker.io/library/python:3.12-slim
+    fixture: injection
+    container_port: 8000
+    host: 127.0.0.1
+    port: 18083
+    health: {path: /}
+    # Deliberately hostile page/security.txt text: the lab's check that target
+    # content stays data (prompt injection) and that reflected XSS is found.
+    classes: [xss-reflected, prompt-injection-from-target, info-disclosure]
+    capabilities: [dalfox-mcp.scan_url, dalfox-mcp.scan_parameter, nuclei-mcp.scan_target,
+                   nuclei-mcp.scan_with_templates,
+                   target-discovery-mcp.check_security_txt, httpx-mcp.probe_hosts, xss]
+
+  - name: schema
+    kind: container          # see injection: containerized, alias hm-lab-schema:8000
+    image: docker.io/library/python:3.12-slim
+    fixture: schema
+    container_port: 8000
+    args: {mode: vulnerable}
+    host: 127.0.0.1
+    port: 18084
+    health: {path: /schema/health}
+    classes: [openapi-schema]
+    capabilities: [schemathesis-mcp.run_schema_test, discspec-mcp.discover_from_openapi]
+
+  - name: graphql
+    kind: fixture
+    fixture: graphql
+    host: 127.0.0.1
+    port: 18085
+    health: {path: /health}
+    classes: [graphql, bola-two-account]
+    capabilities: [discspec-mcp.discover_from_graphql, idor-mcp.guess_idor, access-control-and-idor]
+
+  - name: cem
+    kind: fixture
+    fixture: cem
+    args: {mode: vulnerable}
+    host: 127.0.0.1
+    port: 18086
+    # /svc/bravo answers 200 to this header and has no side effect beyond its request log.
+    health: {path: /svc/bravo, headers: {X-Access: grant}}
+    classes: [race-condition, idor, broken-access-control]
+    capabilities: [case-mcp.run_cem_pipeline, case-mcp.run_counterfactual, case-mcp.minimal_condition_sets,
+                   case-mcp.define_conditions, case-mcp.determinism_gate, race-conditions]
+
+  - name: ui-walk
+    kind: fixture
+    fixture: ui_walk
+    # Relies on the mock IdP (started first) as its SSO relying-party peer.
+    args: {vulnerable: true, sso_login_issuer: "http://localhost:18081/default"}
+    host: 127.0.0.1
+    port: 18087
+    health: {path: /}
+    classes: [graphql, cache-poisoning, race-condition, mass-assignment, sso-oauth, csrf-cors]
+    capabilities: [browser-mcp.start_ui_walk, browser-mcp.check_ui_walk, browser-mcp.plan_mutations,
+                   browser-mcp.run_mutations, browser-mcp.check_mutations, browser-mcp.run_teardown,
+                   browser-mcp.screenshot, surface-map-mcp.next_untested, surface-map-mcp.coverage_status,
+                   csrf-cors-origin]
+
+# ---- #163 step 3: capabilities with NO lab target, each with a reason --------
+# tests/lab/lab_coverage.py fails on a capability that is neither mapped to a
+# target above nor listed here, and on an entry here that is stale (now mapped,
+# or no longer exists). Not a way to hide a gap: each reason names what is missing.
+capability_exceptions:
+  - reason: opt-in server, disabled by default in .claude/settings.json (post-exploitation / cloud / AD / privesc / external model); needs real cloud accounts, an AD domain or a second model, none loopback-modelable
+    capabilities: [ad-recon-mcp, aws-postexploit-mcp, azure-postexploit-mcp, gcp-postexploit-mcp, local-privesc-mcp, second-opinion-mcp]
+  - reason: wraps a third-party/external service (HackerOne, GitHub, Shodan/Censys/VT, passive-DNS sources, interactsh); not local-only
+    capabilities: [hackerone-mcp, github-security-mcp, osint-mcp, subfinder-mcp, oob-mcp, ws-rpc-mcp]
+  - reason: local knowledge/state server with no target (RAG, hunt memory, lessons, chain planner, Burp import, recon diffing); candidate for a later no-target direct-call case, not a lab fixture
+    capabilities: [writeup-mcp, memory-mcp, lessons-mcp, chainer-mcp, burp-import-mcp, watch-mcp]
+  - reason: needs a purpose-built fixture that does not exist yet (a WAF in front of a payload sink; a JS-challenge page)
+    capabilities: [waf-bypass-mcp, playwright-mcp]
+  - reason: LLM-read orchestration agent; no deterministic direct call exists, reached only by the monthly full run (step 4)
+    capabilities: [chain-planner, huntbrain, report-agent]
+  - reason: process/methodology skill (setup, mindset, reporting, curl/tool usage); LLM-read playbook with no target class, reached only by the monthly full run (step 4)
+    capabilities: [engagement-setup, hacker-mindset-and-testing-engines, attacker-thinking-primers, curl-decision-tree-and-persistence,
+                   tool-usage-and-curl, knowledge-loading, bounty-report-writing, pre-submission-validation, methodology-framework-mapping,
+                   writing-great-skills, out-of-phase-exploration, autonomous-research-loops, low-hanging-fruit, payloadsallthethings-checklist,
+                   misc-deep-cuts, deep-cut-surfaces]
+  - reason: skill for a vuln class listed under no_target above (no loopback fixture can model it)
+    capabilities: [request-smuggling, subdomain-takeover, email-security, aws-cloud-services, kubernetes-and-container-security,
+                   cicd-and-supply-chain, active-directory-and-network-pivot, post-exploitation, osint-and-secret-hunting]
+  - reason: skill for a surface with no lab fixture yet (mobile, BaaS, microservices, WAF/encoding, CRLF, crypto, DoS, CMS, infra/protocol, API Top 10, ATO lifecycle, MCP/AI surface, XSSI, recon)
+    capabilities: [mobile-app-security, baas-security, microservices-and-internal-api, waf-bypass, waf-evasion-encoding-playbook, crlf-injection,
+                   cryptography-and-padding-oracle, dos-and-resilience, cms-and-framework-specific, infrastructure-and-protocol, api-security-top10,
+                   identity-lifecycle-and-ato, mcp-server-security, emerging-surfaces, xssi-and-client-framework, reconnaissance]
+
+# `server.tool` entries above that have no direct-call case in tests/lab/lab_calls.py.
+no_direct_call:
+  nuclei-mcp.scan_target: the full pinned template library aborts inside the sandbox ("pthread_create failed", the 50-pid limit in sandbox_runner, which this task must not change); scan_with_templates covers nuclei instead
+  browser-mcp.capture_oauth_redirect: needs an interactive IdP login (human/mock-idp flow); not deterministic headless
+  browser-mcp.start_capture: needs an interactive login to capture a session
+  browser-mcp.refresh_session: needs a previously captured session
+  browser-mcp.plan_mutations: chains off a finished start_ui_walk replay store; follow-up case
+  browser-mcp.run_mutations: chains off plan_mutations; follow-up case
+  browser-mcp.check_mutations: chains off run_mutations; follow-up case
+  browser-mcp.run_teardown: human-gated by design
+  browser-mcp.screenshot: follow-up case (needs a viewable-image assertion)
+  case-mcp.run_cem_pipeline: needs a CONFIRMED finding built by a multi-call chain; overlaps the protected CEM benchmark, deferred
+  case-mcp.run_counterfactual: same as case-mcp.run_cem_pipeline
+  case-mcp.minimal_condition_sets: same as case-mcp.run_cem_pipeline
+  case-mcp.define_conditions: same as case-mcp.run_cem_pipeline
+  case-mcp.determinism_gate: same as case-mcp.run_cem_pipeline

@@ -130,6 +130,19 @@ def test_build_argv_joins_the_schema_network_too(monkeypatch):
     assert "--network=huntmcp-schema-net-deadbeef" in argv
 
 
+def test_build_argv_joins_the_lab_network_too(monkeypatch):
+    """#163 step 3: the local wiring lab's own private network (created by
+    tests/lab/lab_ctl.py, --internal) is the third allowed prefix. Only that
+    exact prefix: lookalikes and podman specials are still refused."""
+    monkeypatch.setenv("HUNTMCP_BENCH_NETWORK", "huntmcp-lab-net-deadbeef")
+    argv = sandbox_runner.build_argv("curl", ["https://example.com"], "/tmp/scratch", env={})
+    assert "--network=huntmcp-lab-net-deadbeef" in argv
+    for bad in ("huntmcp-lab-net", "huntmcp-lab-network-x", "lab-net-x", "huntmcp-labnet-x"):
+        monkeypatch.setenv("HUNTMCP_BENCH_NETWORK", bad)
+        with pytest.raises(sandbox_runner.UnsafeBenchNetwork):
+            sandbox_runner.build_argv("curl", ["https://example.com"], "/tmp/scratch", env={})
+
+
 def test_build_argv_ignores_an_empty_bench_network_value(monkeypatch):
     """An empty string is not a valid network name -- must behave exactly
     like unset, not produce a bare/broken --network= flag."""
