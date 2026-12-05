@@ -36,6 +36,12 @@ def test_checked_in_manifest_is_valid(data, graph):
     assert problems(data, graph) == []
 
 
+def test_every_tier_a_signal_tool_is_granted_to_an_owner_agent(data, graph):
+    """A2 can never pass for a class whose signal tool its owner agents are not granted."""
+    import lab_run_assert
+    assert lab_run_assert.check_owner_grants(data, graph) == []
+
+
 def test_manifest_has_the_required_targets(data):
     names = {t["name"] for t in data["targets"]}
     assert {"juice-shop", "mock-idp", "authz", "injection", "schema", "graphql",

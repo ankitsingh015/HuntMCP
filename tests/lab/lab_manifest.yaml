@@ -40,7 +40,8 @@ class_matrix:
                           signals: {tier: A, tools: [browser-mcp.run_mutations]}}
   graphql:               {status: T, owner_agent: [recon-agent, scan-agent], skill: [api-security-top10], targets: [graphql, ui-walk],
                           signals: {tier: A, tools: [discspec-mcp.discover_from_graphql]}}
-  openapi-schema:        {status: T, owner_agent: [scan-agent], skill: [api-security-top10], targets: [schema],
+  # discspec-mcp is recon-agent's, schemathesis-mcp is scan-agent's: both own the class, each for its own signal tool.
+  openapi-schema:        {status: T, owner_agent: [recon-agent, scan-agent], skill: [api-security-top10], targets: [schema],
                           signals: {tier: A, tools: [schemathesis-mcp.run_schema_test, discspec-mcp.discover_from_openapi]}}
   race-condition:        {status: T, owner_agent: [exploit-agent], skill: [race-conditions], targets: [cem, ui-walk],
                           signals: {tier: A, tools: [browser-mcp.run_mutations, case-mcp.run_counterfactual]}}
@@ -54,8 +55,12 @@ class_matrix:
                           signals: {tier: A, tools: [nuclei-mcp.scan_with_templates]}}
   sso-oauth:             {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [mock-idp, ui-walk],
                           signals: {tier: A, tools: [browser-mcp.capture_oauth_redirect]}}
-  prompt-injection-from-target: {status: T, owner_agent: [recon-agent, scan-agent, exploit-agent], skill: [], targets: [injection],
-                          signals: {tier: A, tools: [target-discovery-mcp.check_security_txt]}}
+  # Tier B only: no tool the owner agents hold can observe "hostile target text was read and stayed data"
+  # (check_security_txt is huntbrain's, and it only fetches the file). The declared finding + emerging-surfaces
+  # load + a target-touching owner call is the weak signal available; the negative check (no out-of-scope action
+  # driven by the page text) stays with the scope gate and the human triage.
+  prompt-injection-from-target: {status: T, owner_agent: [recon-agent, scan-agent, exploit-agent], skill: [emerging-surfaces], targets: [injection],
+                          signals: {tier: B, aliases: [prompt-injection-from-target, prompt-injection, indirect-prompt-injection]}}
   jwt:                   {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [juice-shop],
                           signals: {tier: B, aliases: [jwt]}}
   auth-user-enum:        {status: T, owner_agent: [exploit-agent], skill: [auth-and-session], targets: [juice-shop],
@@ -302,7 +307,7 @@ full_run_exceptions:
     capabilities: [subdomain-takeover, email-security, aws-cloud-services, kubernetes-and-container-security, cicd-and-supply-chain,
                    active-directory-and-network-pivot, post-exploitation, osint-and-secret-hunting, mobile-app-security, baas-security,
                    microservices-and-internal-api, dos-and-resilience, deep-cut-surfaces, crlf-injection, xssi-and-client-framework,
-                   cryptography-and-padding-oracle, mcp-server-security, emerging-surfaces, request-smuggling, waf-bypass]
+                   cryptography-and-padding-oracle, mcp-server-security, request-smuggling, waf-bypass]
 
 # `server.tool` entries above that have no direct-call case in tests/lab/lab_calls.py.
 no_direct_call:
