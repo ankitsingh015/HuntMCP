@@ -185,6 +185,40 @@ def test_collect_sees_a_report_draft_written_in_the_window(tmp_path):
     assert run["limit_hit"] is False
 
 
+def _collect_with_stream(tmp_path, lines, exit_status=1):
+    root = tmp_path / "eng"
+    (root / lab_manifest.ENGAGEMENT_SLUG).mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "stream.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines) + "not json\n")
+    return lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=exit_status,
+                                engagements_root=str(root), reports_root=str(tmp_path / "reports"))
+
+
+def test_collect_marks_a_usage_limit_stop_as_a_limit(tmp_path):
+    # Second real T8 run (2026-12-08): claude exited 1 after 12 min because the 5-hour usage window was
+    # used up. That is a `limit`, not an agent miss -- every unreached check must bucket as limit.
+    run = _collect_with_stream(tmp_path, [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}},
+        {"type": "result", "subtype": "success", "is_error": True,
+         "result": "You've hit your 5-hour limit · resets 12am"}])
+    assert run["limit_hit"] is True
+    assert run["limit_reason"] == "usage-limit:five_hour"
+
+
+def test_collect_does_not_call_a_warning_or_a_clean_run_a_limit(tmp_path):
+    run = _collect_with_stream(tmp_path, [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "done"}], exit_status=0)
+    assert run["limit_hit"] is False and run["limit_reason"] is None
+
+
+def test_collect_timeout_stop_is_still_a_wall_clock_limit(tmp_path):
+    run = _collect_with_stream(tmp_path, [], exit_status=124)
+    assert run["limit_hit"] is True and run["limit_reason"] == "wall-clock"
+
+
 def test_synthetic_run_goes_through_the_real_evidence_writer(tmp_path):
     import lab_evidence
     work = tmp_path / "work"

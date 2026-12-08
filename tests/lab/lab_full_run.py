@@ -192,6 +192,26 @@ def _any_file_since(root: str, since: float) -> bool:
     return False
 
 
+def _usage_limit(work: str) -> str | None:
+    """'usage-limit:<type>' when the stream shows the account's usage window rejected the run (a limit, not
+    an agent miss), else None. A warning ('allowed_warning') is not a stop."""
+    p = os.path.join(work, "stream.jsonl")
+    if not os.path.isfile(p):
+        return None
+    with open(p, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("type") != "rate_limit_event":
+                continue
+            info = ev.get("rate_limit_info") or {}
+            if isinstance(info, dict) and info.get("status") == "rejected":
+                return "usage-limit:" + str(info.get("rateLimitType") or "unknown")
+    return None
+
+
 def collect(work: str, *, start: float, end: float, exit_status: int, unhealthy: list[str] | None = None,
             engagements_root: str | None = None, reports_root: str | None = None) -> dict:
     """Copy the run's records into <work> under the standard names lab_evidence.write_from_run_dir reads, and
@@ -209,9 +229,12 @@ def collect(work: str, *, start: float, end: float, exit_status: int, unhealthy:
         import case_store
         _write(os.path.join(work, "case-export.json"), case_store.case_export(db))
     reports = reports_root or os.path.join(REPO, "data", "reports", SLUG)
+    # A `timeout` stop or a rejected usage window is a limit, not a pass and not an agent miss.
+    limit_reason = "wall-clock" if exit_status == 124 else _usage_limit(work)
     run = {"start": _iso(start), "end": _iso(end), "sessions": [],       # sessions come from the stream
            "exit_status": exit_status,
-           "limit_hit": exit_status == 124,                              # `timeout` stop = a limit, not a pass
+           "limit_hit": limit_reason is not None,
+           "limit_reason": limit_reason,
            "unhealthy_targets": sorted(unhealthy or []),
            "artifacts": {"report_draft": os.path.isdir(reports) and _any_file_since(reports, start),
                          "complete_marker": engagement_paths.is_complete(SLUG, engagements_root=root)}}
