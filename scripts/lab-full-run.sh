@@ -10,7 +10,9 @@
 #
 # Behaves like a real engagement (plan §9): the real .claude/settings.json + the user's local settings, no
 # lab allowlist, no permission-bypass flag, human gates stay real, default call/parallel limits, external
-# lookups allowed. Run isolation: a private HUNTMCP_ACTIVE_POINTER (inside the run dir) selecting the
+# lookups allowed. Permission mode is `auto`, the mode real engagements run in: headless -p has nobody to
+# answer a prompt, so the default mode denied every non-allowlisted call on the first run (2026-12-08).
+# `auto` still has the classifier judge every call; it is not a bypass. Run isolation: a private HUNTMCP_ACTIVE_POINTER (inside the run dir) selecting the
 # huntmcp-lab engagement, private MEMORY_DIR and HUNTMCP_LESSONS_PATH, HUNTMCP_BENCH_NETWORK = the lab net.
 # data/.active-engagement is never read or written. The previous run's engagement state is MOVED into
 # <run dir>/previous-engagement-state/, never deleted. Nothing is committed.
@@ -136,7 +138,7 @@ say "claude -p starting (hard stop 4h30m = $WALL_CLOCK); stream -> $WORK/stream.
   while IFS= read -r line; do export "${line?}"; done <<<"$ENV_LINES"
   cd "$REPO" || exit 2
   exec timeout --signal=TERM --kill-after=60 "$WALL_CLOCK" \
-    "$CLAUDE_BIN" -p "$PROMPT" --output-format stream-json --verbose \
+    "$CLAUDE_BIN" -p "$PROMPT" --permission-mode auto --output-format stream-json --verbose \
     </dev/null >"$WORK/stream.jsonl" 2>"$WORK/claude.stderr"
 ) &
 CPID=$!

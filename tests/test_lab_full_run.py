@@ -228,9 +228,16 @@ def _evidence_dir(out_root):
 def test_script_is_valid_bash_and_has_no_bypass_flag_or_global_pointer_write():
     assert subprocess.run(["bash", "-n", SCRIPT]).returncode == 0
     text = open(SCRIPT).read()
-    for bad in ("dangerously-skip-permissions", "bypassPermissions", "--permission-mode", "--allowedTools",
+    for bad in ("dangerously-skip-permissions", "bypassPermissions", "dontAsk", "--allowedTools",
                 "--settings", "--max-budget-usd", "switch-engagement.sh set"):
         assert bad not in text, bad
+    # Headless -p has nobody to answer a prompt, so the default mode denies every non-allowlisted call
+    # (first real T8 run, 2026-12-08: setup scripts, memory, httpx all denied; nothing reached a target).
+    # The run uses the same `auto` mode the user's real engagements run in -- the classifier still
+    # judges every call; it is not a bypass. Exactly one --permission-mode, and it must be auto.
+    import re as _re
+    modes = _re.findall(r"--permission-mode[ =](\S+)", text)
+    assert modes == ["auto"], modes
     assert "timeout" in text and "4h30m" in text
     import re
     dur = re.search(r'^WALL_CLOCK="(\w+)"', text, re.M).group(1)
@@ -300,6 +307,8 @@ def test_full_flow_with_a_fake_claude_isolates_env_and_leaves_no_bypass_flag(tmp
     assert argv[0] == "-p" and argv[1].startswith("/audit huntmcp-lab")
     assert "--output-format" in argv and "stream-json" in argv and "--verbose" in argv
     assert not [a for a in argv if "dangerously" in a or "bypass" in a.lower() or a == "--settings"]
+    i = argv.index("--permission-mode")
+    assert argv[i + 1] == "auto" and argv.count("--permission-mode") == 1
     cenv = dict(ln.split("=", 1) for ln in (fo / "env.txt").read_text().splitlines() if "=" in ln)
     wp = str(out / [d for d in os.listdir(out) if d.startswith("work-")][0])
     assert cenv["HUNTMCP_ACTIVE_POINTER"] == wp + "/active-engagement"
