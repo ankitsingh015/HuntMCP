@@ -309,6 +309,22 @@ def table(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def surface_report(rows: list[dict], runner=None) -> tuple[list[str], list[str]]:
+    """(info lines, problems) from the juice-shop safety-mode check, run only when
+    juice-shop is up. A failure to ask is a problem too: never a silent pass."""
+    if not any(r["name"] == "juice-shop" and r["status"] == 200 for r in rows):
+        return [], []
+    import lab_surface
+    try:
+        result, problems = (runner or lab_surface.run)()
+    except (OSError, ValueError) as e:
+        return [], [f"juice-shop surface check could not run: {e}"]
+    live = [c for c, r in result["classes"].items() if r["live"]]
+    line = (f"juice-shop safety mode {'OFF' if result['safety_mode_off'] else 'ON'} "
+            f"({result['disabled_count']}/{result['total']} challenges disabled); live surface: {', '.join(live) or 'none'}")
+    return [line], problems
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -324,6 +340,12 @@ def main(argv=None) -> int:
         bad = [r["name"] for r in rows if r["status"] != 200]
         if bad:
             print(f"\nNOT READY: {', '.join(bad)}", file=sys.stderr)
+            return 1
+        info, problems = surface_report(rows)
+        for line in info:
+            print("\n" + line)
+        if problems:
+            print("\nSURFACE NOT AS DECLARED: " + "; ".join(problems), file=sys.stderr)
             return 1
         print("\nLAB READY. Select the lab engagement for a run WITHOUT touching the global pointer:\n"
               f"  source scripts/new-target-session.sh {lab_manifest.ENGAGEMENT_SLUG}   # then launch claude from that shell")

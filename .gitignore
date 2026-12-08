@@ -23,6 +23,9 @@ data/burp-import.db
 *.db-shm
 *.db-journal
 
+# Local-only wiring-lab run evidence (#163 step 4 T5): dated dirs, 0700/0600, never committed
+data/lab-runs/
+
 # Python cache
 __pycache__/
 *.pyc

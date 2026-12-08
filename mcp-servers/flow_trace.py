@@ -12,9 +12,16 @@ use and is expected not to appear.
 
 Security contract (tests/test_flow_trace_hook.py):
 - NAMES ONLY. A record holds ts, session id, kind, name, outcome (ok /
-  failed) (+ server/tool for MCP calls, + the calling subagent type when
-  the harness gives one).
+  failed) (+ server/tool for MCP calls, + the calling subagent type and its
+  opaque per-instance agent_id when the harness gives them).
   tool_input, tool_response, cwd, transcript_path are never read into it.
+- SubagentStart / SubagentStop (#163 step 4 T1) become kind
+  "subagent_start" / "subagent_stop" holding only ts, session, name (= the
+  agent type), agent, agent_id: exact per-instance spans for the lab run's
+  parallelism check. agent_transcript_path, last_assistant_message and
+  every other field of those events are never read. They are span markers,
+  not capability use: capability_utilization counts only mcp_tool / skill /
+  agent_spawn / builtin.
 - Every recorded string must match a strict identifier pattern. A
   model-chosen name (skill, subagent_type) must be lowercase kebab with an
   optional "plugin:" prefix and no dots; anything else -- a URL, a hostname,
@@ -60,6 +67,7 @@ _MODEL_NAME_MAX = 64
 _SESSION_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _MCP_RE = re.compile(r"^mcp__([A-Za-z0-9_.-]{1,128})__([A-Za-z0-9_.-]{1,128})$")
 _OUTCOMES = {"PostToolUse": "ok", "PostToolUseFailure": "failed"}
+_SUBAGENT_KINDS = {"SubagentStart": "subagent_start", "SubagentStop": "subagent_stop"}
 
 AGENT_TOOLS = {"Agent", "Task"}
 SKILL_TOOLS = {"Skill"}
@@ -83,11 +91,40 @@ def _clean_model_name(value) -> str:
     return INVALID
 
 
+def _clean_id(value) -> str:
+    """Opaque harness id (session_id, agent_id): same shape check for both."""
+    if isinstance(value, str) and _SESSION_RE.match(value):
+        return value
+    return INVALID
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _subagent_record(event: dict, kind: str) -> dict:
+    agent = _clean_model_name(event.get("agent_type"))
+    return {
+        "ts": _now(),
+        "session": _clean_id(event.get("session_id")),
+        "kind": kind,
+        "name": agent,
+        "agent": agent,
+        "agent_id": _clean_id(event.get("agent_id")),
+    }
+
+
 def build_record(event: dict) -> dict | None:
-    """Map one PostToolUse hook event to a names-only record, or None when
-    the event has no usable tool_name."""
+    """Map one PostToolUse(-Failure) / SubagentStart / SubagentStop hook event
+    to a names-only record, or None when the event is not usable."""
     if not isinstance(event, dict):
         return None
+    hook_event = event.get("hook_event_name")
+    if not isinstance(hook_event, str):
+        hook_event = ""
+    sub_kind = _SUBAGENT_KINDS.get(hook_event)
+    if sub_kind:
+        return _subagent_record(event, sub_kind)
     tool_name = event.get("tool_name")
     if not isinstance(tool_name, str) or not tool_name:
         return None
@@ -95,9 +132,7 @@ def build_record(event: dict) -> dict | None:
     if not isinstance(tool_input, dict):
         tool_input = {}
 
-    rec: dict = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    session = event.get("session_id")
-    rec["session"] = session if isinstance(session, str) and _SESSION_RE.match(session) else INVALID
+    rec: dict = {"ts": _now(), "session": _clean_id(event.get("session_id"))}
 
     m = _MCP_RE.match(tool_name)
     if m:
@@ -116,11 +151,13 @@ def build_record(event: dict) -> dict | None:
         rec["kind"] = "builtin"
         rec["name"] = _clean(tool_name)
 
-    outcome = _OUTCOMES.get(event.get("hook_event_name"))
+    outcome = _OUTCOMES.get(hook_event)
     if outcome:
         rec["outcome"] = outcome
     if "agent_type" in event:
         rec["agent"] = _clean_model_name(event.get("agent_type"))
+    if "agent_id" in event:
+        rec["agent_id"] = _clean_id(event.get("agent_id"))
     return rec
 
 

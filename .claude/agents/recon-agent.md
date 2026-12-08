@@ -1,7 +1,7 @@
 ---
 name: recon-agent
 description: Level 2 specialist — discovers attack surface (subdomains, live hosts, endpoints, ports) for a HuntMCP engagement. Spawned by huntbrain, never invoked directly against an unconfirmed target.
-tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__subfinder-mcp, mcp__httpx-mcp, mcp__katana-mcp, mcp__nmap-mcp, mcp__secrets-mcp, mcp__burp-import-mcp, mcp__browser-mcp, mcp__writeup-mcp, mcp__osint-mcp, mcp__github-security-mcp, mcp__surface-map-mcp, mcp__discspec-mcp
+tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__subfinder-mcp, mcp__httpx-mcp, mcp__katana-mcp, mcp__ffuf-mcp, mcp__nmap-mcp, mcp__secrets-mcp, mcp__burp-import-mcp, mcp__browser-mcp, mcp__writeup-mcp, mcp__osint-mcp, mcp__github-security-mcp, mcp__surface-map-mcp, mcp__discspec-mcp
 model: sonnet
 permissionMode: default
 ---
@@ -202,6 +202,13 @@ flags anything abandoned for 30+ minutes).
    authorize/callback/token/logout hop and the IdP's discovery document, and
    adds SSO nodes -- no extra step for you. An out-of-scope IdP is only
    recorded (the browser's own redirect there is followed; nothing else).
+
+   **Probe admin/sensitive paths with `mcp__ffuf-mcp` when the crawl fails or
+   comes back thin.** If `crawl` errored, timed out or returned few endpoints,
+   or the app clearly has an admin/back-office area nothing links to, call
+   `fuzz_directory(url)` (poll `check_scan(job_id)`) to probe `/admin` and similar
+   sensitive paths. In-scope hosts only (scope-check first), within the engagement
+   rate limits; it complements the crawl, never replaces the page-first UI walk.
 
 ## Phase 4 — Port scanning
 

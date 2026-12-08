@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Claude Code PostToolUse + PostToolUseFailure hook (#163 step 0): append one
-names-only line per tool call that ran to flow_trace.jsonl. See mcp-servers/flow_trace.py for
+names-only line per tool call that ran to flow_trace.jsonl. Also registered
+for SubagentStart + SubagentStop (#163 step 4 T1): one names-only line per
+subagent instance start/stop. See mcp-servers/flow_trace.py for
 the record format and the names-only security contract.
 
-Observation only. It runs AFTER the tool call, so it can never
-block or reorder anything, and it is a separate registration from the
-scope-gate PreToolUse hook, which it does not touch. It always exits 0 with
-empty stdout/stderr: any failure (bad JSON, unwritable path, missing module)
+Observation only. It never blocks or reorders anything because it always
+exits 0 with empty stdout/stderr -- this matters for SubagentStop, where a
+non-zero exit could stop a subagent from finishing, and for SubagentStart,
+where stdout would be injected as context. It is a separate registration
+from the scope-gate PreToolUse hook, which it does not touch. On every
+event: any failure (bad JSON, unwritable path, missing module)
 is swallowed, because a broken trace must never change a tool call's outcome
 or show the model a hook error.
 

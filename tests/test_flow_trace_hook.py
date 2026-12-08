@@ -117,7 +117,7 @@ def test_no_argument_url_target_or_output_ever_reaches_the_trace(tmp_path):
     for forbidden in (SECRET, "victim.example.org", "/admin", "id=42", "transcript_path",
                       "/home/someone", "leaked"):
         assert forbidden not in text, f"{forbidden!r} leaked into flow_trace.jsonl"
-    allowed = {"ts", "session", "kind", "name", "server", "tool", "agent", "outcome"}
+    allowed = {"ts", "session", "kind", "name", "server", "tool", "agent", "agent_id", "outcome"}
     for entry in _lines(trace):
         assert set(entry) <= allowed, f"unexpected field(s): {set(entry) - allowed}"
 
@@ -235,7 +235,7 @@ def test_registered_as_posttooluse_and_scope_gate_untouched():
     assert "flow_trace_hook.py" not in json.dumps(hooks["PreToolUse"]), (
         "the trace hook must not run in PreToolUse next to the scope gate"
     )
-    for event in ("PostToolUse", "PostToolUseFailure"):
+    for event in ("PostToolUse", "PostToolUseFailure", "SubagentStart", "SubagentStop"):
         trace_entries = [
             (m, h) for m in hooks[event] for h in m.get("hooks", [])
             if "flow_trace_hook.py" in h.get("command", "")
@@ -245,3 +245,120 @@ def test_registered_as_posttooluse_and_scope_gate_untouched():
         assert matcher.get("matcher") == "*"
         assert hook["type"] == "command"
         assert isinstance(hook.get("timeout"), int) and hook["timeout"] <= 5
+
+
+# ---------------------------------------------------------------------------
+# #163 step 4 T1: per-instance subagent identity (agent_id) and exact
+# SubagentStart/SubagentStop spans, so check A3 ("specialists really ran in
+# parallel") can tell two instances of the same agent type apart and use real
+# start/stop times instead of first/last tool call.
+# ---------------------------------------------------------------------------
+
+AGENT_ID = "a7f3c9e1b2d4"
+
+
+def _subagent_event(hook_event_name, agent_id=AGENT_ID, agent_type="recon-agent", **extra):
+    ev = {
+        "session_id": "0b9c2f4e-1111-2222-3333-444455556666",
+        "transcript_path": "/home/someone/.claude/projects/x/t.jsonl",
+        "cwd": "/home/someone/HuntMCP",
+        "hook_event_name": hook_event_name,
+        "agent_id": agent_id,
+        "agent_type": agent_type,
+    }
+    if hook_event_name == "SubagentStop":
+        # Fields the harness sends on SubagentStop: never read into a record.
+        ev["agent_transcript_path"] = "/home/someone/.claude/projects/x/agent-1.jsonl"
+        ev["stop_hook_active"] = False
+        ev["last_assistant_message"] = f"found {SECRET} on {TARGET}"
+    ev.update(extra)
+    return ev
+
+
+def test_agent_id_is_recorded_on_tool_call_records_when_present(tmp_path):
+    trace = tmp_path / "flow_trace.jsonl"
+    _run(_event("mcp__katana-mcp__crawl", {"url": TARGET},
+                agent_id=AGENT_ID, agent_type="recon-agent"), trace)
+    _run(_event("Bash", {"command": "ls"}), trace)  # main thread: no agent_id
+    first, second = _lines(trace)
+    assert first["agent_id"] == AGENT_ID
+    assert first["agent"] == "recon-agent"
+    assert "agent_id" not in second
+
+
+def test_invalid_agent_id_is_replaced_never_written_raw(tmp_path):
+    trace = tmp_path / "flow_trace.jsonl"
+    for bad in (TARGET, f"x {SECRET}", "a" * 500, "../../etc/passwd", "", 42, None, ["a"]):
+        _run(_event("Bash", agent_id=bad, agent_type="recon-agent"), trace)
+        _run(_subagent_event("SubagentStart", agent_id=bad), trace)
+    entries = _lines(trace)
+    assert len(entries) == 16
+    assert {e["agent_id"] for e in entries} == {"<invalid>"}
+    text = trace.read_text()
+    assert SECRET not in text and "victim" not in text and "passwd" not in text
+
+
+def test_subagent_start_and_stop_are_recorded_as_their_own_kinds(tmp_path):
+    trace = tmp_path / "flow_trace.jsonl"
+    _run(_subagent_event("SubagentStart"), trace)
+    _run(_subagent_event("SubagentStop"), trace)
+    start, stop = _lines(trace)
+    for rec, kind in ((start, "subagent_start"), (stop, "subagent_stop")):
+        assert rec["kind"] == kind
+        assert rec["agent_id"] == AGENT_ID
+        assert rec["agent"] == "recon-agent"
+        assert rec["name"] == "recon-agent"
+        assert rec["session"] == "0b9c2f4e-1111-2222-3333-444455556666"
+        assert rec["ts"].endswith("Z")
+        # names only: nothing else -- no outcome, no transcript path, no message
+        assert set(rec) == {"ts", "session", "kind", "name", "agent", "agent_id"}
+
+
+def test_subagent_events_never_leak_stop_message_or_paths(tmp_path):
+    trace = tmp_path / "flow_trace.jsonl"
+    _run(_subagent_event("SubagentStop", agent_type=TARGET), trace)
+    _run(_subagent_event("SubagentStart", agent_type="10.0.0.5"), trace)
+    text = trace.read_text()
+    for forbidden in (SECRET, "victim", "10.0.0.5", "agent-1.jsonl", "/home/someone", "found"):
+        assert forbidden not in text
+    assert [(e["name"], e["agent"]) for e in _lines(trace)] == [("<invalid>", "<invalid>")] * 2
+
+
+def test_subagent_event_hook_output_is_empty_and_exit_zero(tmp_path):
+    """SubagentStart stdout would be injected as context and a SubagentStop
+    exit 2 would block the subagent from stopping: the hook must do neither."""
+    trace = tmp_path / "flow_trace.jsonl"
+    for name in ("SubagentStart", "SubagentStop"):
+        proc, _ = _run(_subagent_event(name), trace)
+        assert proc.returncode == 0
+        assert proc.stdout == b"" and proc.stderr == b""
+
+
+def test_subagent_event_without_agent_id_still_recorded_as_invalid(tmp_path):
+    trace = tmp_path / "flow_trace.jsonl"
+    ev = _subagent_event("SubagentStart")
+    del ev["agent_id"]
+    _run(ev, trace)
+    [rec] = _lines(trace)
+    assert rec["kind"] == "subagent_start"
+    assert rec["agent_id"] == "<invalid>"
+
+
+def test_subagent_records_are_readable_by_flow_trace_read(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "mcp-servers"))
+    import flow_trace
+    trace = tmp_path / "flow_trace.jsonl"
+    _run(_subagent_event("SubagentStart"), trace)
+    _run(_subagent_event("SubagentStop"), trace)
+    records, found = flow_trace.read(str(trace))
+    assert found
+    assert [r["kind"] for r in records] == ["subagent_start", "subagent_stop"]
+
+
+def test_unhashable_hook_event_name_does_not_raise(monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "mcp-servers"))
+    import flow_trace
+    for bad in (["SubagentStart"], {"a": 1}):
+        rec = flow_trace.build_record({"hook_event_name": bad, "tool_name": "Bash"})
+        assert rec["kind"] == "builtin" and "outcome" not in rec
+        assert flow_trace.build_record({"hook_event_name": bad}) is None

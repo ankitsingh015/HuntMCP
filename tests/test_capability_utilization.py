@@ -150,3 +150,18 @@ def test_unreadable_wiring_graph_keeps_the_audit_log_half(tmp_path, monkeypatch)
         audit_log_path=audit, flow_trace_path=str(tmp_path / "none.jsonl"))
     assert report["by_tool"]["nuclei"] == 1
     assert "wiring graph unreadable" in report["flow"]["error"]
+
+
+def test_subagent_lifecycle_records_are_not_counted_as_usage(tmp_path):
+    """#163 step 4 T1: subagent_start/subagent_stop are span markers, not
+    capability use -- they must not count as an agent spawn or a builtin."""
+    audit = _audit_log(tmp_path, [])
+    trace = _flow_trace(tmp_path, [
+        {"kind": "subagent_start", "name": "recon-agent", "agent": "recon-agent", "agent_id": "a1"},
+        {"kind": "subagent_stop", "name": "recon-agent", "agent": "recon-agent", "agent_id": "a1"},
+    ])
+    flow = capability_utilization.compute_utilization(audit_log_path=audit, flow_trace_path=trace)["flow"]
+    assert flow["agents"]["by_name"]["recon-agent"] == 0
+    assert "recon-agent" in flow["agents"]["never_used"]
+    assert flow["builtin"] == {}
+    assert flow["unregistered_seen"] == {}
