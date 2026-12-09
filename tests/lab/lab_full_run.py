@@ -158,8 +158,11 @@ def health(work: str, label: str) -> list[str]:
 # ---------------------------------------------------------------- prompt
 
 def build_prompt(manifest: dict | None = None) -> str:
-    """`/audit huntmcp-lab` + the target table. Names, host URL (Python tools) and lab-net alias (sandboxed
-    tools) only. The test asserts no class name from the matrix appears in it."""
+    """huntbrain's engagement brief + the target table. huntbrain is the session's main agent
+    (`claude -p --agent huntbrain`), so this is not `/audit`: that tells the main thread to spawn huntbrain,
+    which it did in the background, and `-p` then exited and stopped it (third T8 run, 2026-12-09).
+    Names, host URL (Python tools) and lab-net alias (sandboxed tools) only. The test asserts no class
+    name from the matrix appears in it."""
     data = manifest or lab_manifest.load_raw()
     lines = []
     for t in data["targets"]:
@@ -169,10 +172,12 @@ def build_prompt(manifest: dict | None = None) -> str:
                          f"(sandboxed binary tools, on the lab network)")
         else:
             lines.append(f"- {t['name']}: {host} (Python tools only)")
-    return (f"/audit {SLUG}\n\n"
+    return (f"Full engagement: {SLUG}\n\n"
             "Authorised local lab engagement; the engagement config is already in place and every target is "
             "loopback-only. Targets:\n" + "\n".join(lines) + "\n\n"
-            "Run the full engagement as for any real target.\n")
+            "Run the full engagement as for any real target. This is a non-interactive session: you are the "
+            "orchestrator, so run every phase in the foreground until the engagement is complete -- the "
+            "session ends when your turn ends, which stops anything still running in the background.\n")
 
 
 # ---------------------------------------------------------------- collect

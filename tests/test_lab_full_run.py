@@ -132,10 +132,14 @@ def _has_word(word, text):
     return re.search(rf"(?<![\w-]){re.escape(word.lower())}(?![\w-])", text) is not None
 
 
-def test_prompt_is_the_audit_command_and_names_targets_only():
+def test_prompt_is_the_engagement_brief_and_names_targets_only():
+    # huntbrain is the session's main agent (--agent huntbrain), so the prompt is its engagement brief,
+    # not `/audit` (which tells the main thread to spawn huntbrain -- in the background, see the argv test).
     data = lab_manifest.load_raw()
     p = lab_full_run.build_prompt(data)
-    assert p.startswith("/audit huntmcp-lab")
+    assert p.startswith("Full engagement: huntmcp-lab")
+    assert "/audit" not in p
+    assert "foreground" in p.lower()
     for t in data["targets"]:
         assert t["name"] in p and str(t["port"]) in p
     assert "hm-lab-juice-shop:3000" in p            # sandboxed-tool alias for container targets
@@ -338,7 +342,11 @@ def test_full_flow_with_a_fake_claude_isolates_env_and_leaves_no_bypass_flag(tmp
     r = _run(["--out-root", str(out)], env)
     assert r.returncode in (0, 1), r.stderr                     # assertions on a fake run fail; plumbing worked
     argv = (fo / "argv.txt").read_text().split("\n")
-    assert argv[0] == "-p" and argv[1].startswith("/audit huntmcp-lab")
+    assert argv[0] == "-p" and argv[1].startswith("Full engagement: huntmcp-lab")
+    # Third real T8 run (2026-12-09): the main thread started huntbrain as a BACKGROUND agent, its own turn
+    # ended, `claude -p` exited and huntbrain was stopped after 10 minutes. huntbrain must be the main agent.
+    j = argv.index("--agent")
+    assert argv[j + 1] == "huntbrain" and argv.count("--agent") == 1
     assert "--output-format" in argv and "stream-json" in argv and "--verbose" in argv
     assert not [a for a in argv if "dangerously" in a or "bypass" in a.lower() or a == "--settings"]
     i = argv.index("--permission-mode")
