@@ -218,6 +218,25 @@ def test_collect_does_not_call_a_warning_or_a_clean_run_a_limit(tmp_path):
     assert run["limit_hit"] is False and run["limit_reason"] is None
 
 
+def test_collect_marks_an_exhausted_call_budget_as_a_limit(tmp_path, monkeypatch):
+    # Fourth real T8 run (2026-12-09): huntbrain went recon -> report in 53 min and stopped on the
+    # 500-call budget guard (budget.json calls=501). That stop is a limit, not an agent miss.
+    monkeypatch.delenv("HUNTMCP_MAX_TOOL_CALLS", raising=False)
+    root = tmp_path / "eng"
+    edir = root / lab_manifest.ENGAGEMENT_SLUG
+    edir.mkdir(parents=True)
+    (edir / "budget.json").write_text(json.dumps({"calls": 501, "by_tool": {}}))
+    work = tmp_path / "work"
+    work.mkdir()
+    run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
+                               engagements_root=str(root), reports_root=str(tmp_path / "reports"))
+    assert run["limit_hit"] is True and run["limit_reason"] == "call-budget:501/500"
+    (edir / "budget.json").write_text(json.dumps({"calls": 120}))
+    run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
+                               engagements_root=str(root), reports_root=str(tmp_path / "reports"))
+    assert run["limit_hit"] is False
+
+
 def test_collect_timeout_stop_is_still_a_wall_clock_limit(tmp_path):
     run = _collect_with_stream(tmp_path, [], exit_status=124)
     assert run["limit_hit"] is True and run["limit_reason"] == "wall-clock"
