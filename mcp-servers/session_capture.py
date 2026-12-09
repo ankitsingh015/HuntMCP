@@ -233,6 +233,35 @@ def _explicit_in_scope(url_or_host: str, engagement) -> bool:
     return any(scope_guard._matches(host, p) for p in engagement.in_scope)
 
 
+def _cookie_domain_in_scope(domain: str, engagement) -> bool:
+    """Should a cookie with this Domain be kept in a capture?
+
+    Yes if the domain itself is explicitly in scope (as before). Also yes for a
+    leading-dot PARENT-domain cookie (".acme.io") when an EXACT in_scope host sits
+    under it ("app.acme.io"): apps often put their session cookie on the parent
+    domain, and a program that lists hosts one by one never puts the apex in
+    scope, so dropping it made the capture unauthenticated. Kept narrow: a
+    wildcard in_scope entry does not count (a "*.app.acme.io" scope still drops
+    ".acme.io", which belongs to siblings), any out_of_scope pattern that
+    matches the parent drops it, and a single-label parent (".io") never counts.
+    Keeping the cookie does not change which hosts a tool may target (each tool
+    still scope-gates its own requests); a browser loaded with this session
+    sends it wherever the app's own pages send it, as the human's browser does."""
+    if _explicit_in_scope(domain, engagement):
+        return True
+    raw = (domain or "").strip().lower()
+    if not raw.startswith("."):
+        return False
+    parent = raw.strip(".")
+    if "." not in parent:
+        return False
+    if any(scope_guard._matches(parent, p) for p in engagement.out_of_scope):
+        return False
+    suffix = "." + parent
+    return any("*" not in p and p.strip().lower().rstrip(".").endswith(suffix)
+               for p in engagement.in_scope)
+
+
 def learned_renewal_hosts(nav_hosts, engagement) -> list[str]:
     """The login/IdP hosts of the human's login round trip: non-scope hosts the
     capture window went through BEFORE its last landing on an explicitly
@@ -278,14 +307,14 @@ def _filter_cookies_in_scope(cookies: list[dict], engagement) -> list[dict]:
     safe-test-host shortcut would keep stray localhost/example.* cookies."""
     out = []
     for c in cookies:
-        if _explicit_in_scope(c.get("domain", ""), engagement):
+        if _cookie_domain_in_scope(c.get("domain", ""), engagement):
             out.append({k: c.get(k) for k in _COOKIE_KEYS})
     return out
 
 
 def _filter_storage_state(storage: dict, engagement) -> dict:
     cookies = [c for c in storage.get("cookies", []) or []
-               if _explicit_in_scope(c.get("domain", ""), engagement)]
+               if _cookie_domain_in_scope(c.get("domain", ""), engagement)]
     origins = [o for o in storage.get("origins", []) or []
                if _explicit_in_scope(o.get("origin", ""), engagement)]
     return {"cookies": cookies, "origins": origins}
