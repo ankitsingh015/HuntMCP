@@ -32,6 +32,21 @@ _targets: dict[str, tuple[str, str]] = {}
 _batches: dict = {}
 _batch_no_findings: dict[str, str] = {}
 
+# #216: template tags nuclei-mcp ALWAYS excludes, on every scan entry point.
+# These are exactly the tags in nuclei-templates' own `.nuclei-ignore`
+# (nuclei's default "don't run unless asked" list). nuclei only reads that
+# file from its own config/default-templates directory, never from the -t
+# directory, and the sandbox runs it with HOME=/tmp on a fresh tmpfs, so
+# upstream's default never applied here: the 2026-12-09 lab run sent
+# CVE-2019-5544's heap-overflow crash payload (tagged `dos`). `dos`/`fuzz`/
+# `bruteforce` are the safety-relevant ones (most programs ban DoS and
+# brute force); `local`/`txt-service` are kept so the list matches upstream.
+# nuclei applies -exclude-tags even to a template named directly by -t file
+# (verified live), so a caller-supplied `templates` cannot re-include them.
+# There is deliberately NO opt-in: no tool argument, and not engagement.yaml
+# either (agents write that file and the scope hook does not protect it).
+EXCLUDED_TAGS = ("dos", "fuzz", "bruteforce", "local", "txt-service")
+
 
 def _format_findings(target: str, no_findings_message: str, stdout: str, returncode: int, stderr: str) -> str:
     if returncode != 0 and not stdout:
@@ -154,7 +169,11 @@ def _prepare(target: str, args: list[str], no_findings_message: str, timeout: in
     # P3-H4: the scan-identification header, if the active engagement
     # configures one for this exact target (scan_headers.py enforces the
     # destination boundary itself -- [] for anything out of scope).
-    full_args = [*args, "-duc", *scan_headers.get_scan_header_args(target)]
+    # #216: the DoS/crash-template exclusion is added HERE, the one choke
+    # point every single-target and batch entry point goes through, so no
+    # caller-built `args` can leave it out.
+    full_args = [*args, "-exclude-tags", ",".join(EXCLUDED_TAGS), "-duc",
+                 *scan_headers.get_scan_header_args(target)]
     return {
         "args": full_args,
         "max_wall_seconds": timeout,
@@ -294,9 +313,13 @@ def scan_target(target: str, severity: str = "medium,high,critical", timeout: in
     default "medium,high,critical"), in the background -- returns
     immediately with a job_id since a full-template run can take longer
     than an MCP client's own per-call timeout. Poll check_scan(job_id) for
-    the result. Runs the complete pinned nuclei-templates library (see
+    the result. Runs the pinned nuclei-templates library (see
     templates_pin.py) -- use scan_with_templates() instead to run a
-    specific template/category rather than everything at that severity."""
+    specific template/category rather than everything at that severity.
+
+    Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
+    excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
+    not run it, and no argument re-enables them."""
     args = ["-u", target, "-severity", severity, "-silent", "-jsonl",
             "-t", templates_pin.TEMPLATES_DIR]
     return _start(target, args, timeout, f"No vulnerabilities found on {target} (severity: {severity}).")
@@ -311,7 +334,11 @@ def scan_with_templates(target: str, templates: str, timeout: int = 300) -> str:
     INSIDE that same pinned snapshot (only the snapshot is mounted into
     the sandbox, so an absolute path outside it can never actually be
     found there); or a comma-separated list of either. Also backgrounded
-    -- poll check_scan(job_id) for the result."""
+    -- poll check_scan(job_id) for the result.
+
+    Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
+    excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
+    not run it, and no argument re-enables them."""
     try:
         resolved = _resolve_templates_arg(templates)
     except ValueError as e:
@@ -333,7 +360,11 @@ def scan_batch_target(targets: str, severity: str = "medium,high,critical", time
     it does not see a concurrent scan_target()/scan_with_templates() call
     against the same host, which isn't tracked in work_registry at all.
     Returns immediately with a batch_id; poll check_batch(batch_id) until
-    it reports status=done."""
+    it reports status=done.
+
+    Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
+    excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
+    not run it, and no argument re-enables them."""
     def build_args(target: str) -> list[str]:
         return ["-u", target, "-severity", severity, "-silent", "-jsonl",
                 "-t", templates_pin.TEMPLATES_DIR]
@@ -348,7 +379,11 @@ def scan_batch_with_templates(targets: str, templates: str, timeout: int = 300) 
     (a single comma/newline-separated string, same convention as
     scan_batch_target() and httpx-mcp's probe_hosts()). Bounded and
     backgrounded the same way scan_batch_target() is -- poll
-    check_batch(batch_id) for results."""
+    check_batch(batch_id) for results.
+
+    Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
+    excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
+    not run it, and no argument re-enables them."""
     try:
         resolved = _resolve_templates_arg(templates)
     except ValueError as e:
