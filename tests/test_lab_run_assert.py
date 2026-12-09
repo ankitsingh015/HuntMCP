@@ -473,11 +473,33 @@ def a3(trace, registry=None, **kw):
     return lra.check_a3(trace, registry or {}, run_info(**kw), make_graph())
 
 
-def claim(wid, agent, host, start, end):
+def claim(wid, agent, host, start, end, task="x"):
     def ep(t):
         return lra.parse_ts(f"2026-12-05T{t}Z") if t else None
-    return {wid: {"agent": agent, "host": host, "task": "x", "status": "completed" if end else "in_progress",
+    return {wid: {"agent": agent, "host": host, "task": task, "status": "completed" if end else "in_progress",
                   "started_at": ep(start), "completed_at": ep(end), "kind": "spawn"}}
+
+
+def test_a3_same_agent_same_host_different_tasks_are_independent_claims():
+    # Fourth real T8 run (2026-12-09): huntbrain claimed three recon-agents on 127.0.0.1 with different
+    # tasks (recon:juice-shop / recon:authz / recon:graphql) in one Bash call and spawned them in one
+    # message; the claims overlapped ~300s. Every lab target is on loopback, so (agent, host) was the same
+    # for all three and A3 wrongly said "no overlapping claims". The claim_work key is (agent, host, task).
+    trace = span("recon-agent", "a1", "10:00:00", "10:05:00") + span("recon-agent", "a2", "10:00:00", "10:05:00")
+    registry = reg(claim("w1", "recon-agent", "127.0.0.1", "10:00:00", "10:05:00", task="recon:juice-shop"),
+                   claim("w2", "recon-agent", "127.0.0.1", "10:00:00", "10:05:00", task="recon:authz"))
+    res = a3(trace, registry)
+    assert res["status"] == "pass", res
+    assert res["evidence"]["best_claim_overlap_s"] == 300
+
+
+def test_a3_identical_agent_host_task_claims_are_not_independent():
+    trace = span("recon-agent", "a1", "10:00:00", "10:05:00") + span("recon-agent", "a2", "10:00:00", "10:05:00")
+    registry = reg(claim("w1", "recon-agent", "127.0.0.1", "10:00:00", "10:05:00", task="recon"),
+                   claim("w2", "recon-agent", "127.0.0.1", "10:00:00", "10:05:00", task=" Recon "))
+    res = a3(trace, registry)
+    assert res["status"] == "fail"
+    assert res["evidence"]["best_claim_overlap_s"] == 0
 
 
 def reg(*claims):

@@ -529,6 +529,20 @@ def _max_concurrent(intervals: list[tuple[float, float]], shrink: float) -> int:
     return peak
 
 
+def _claim_key(agent, host, task) -> tuple[str, str, str]:
+    """The duplicate key a spawn claim is deduped on: (agent, host, task), whitespace-collapsed and
+    lowercased, spaces around the first ':' dropped. Kept local (not imported from work_registry) so the
+    oracle does not inherit an implementation bug. Two claims on the same loopback host with different
+    tasks are independent work -- every lab target is on 127.0.0.1 (fourth T8 run, 2026-12-09)."""
+    def norm(v):
+        return " ".join(str(v or "").split()).lower()
+    label = norm(task)
+    if ":" in label:
+        prefix, detail = (p.strip() for p in label.split(":", 1))
+        label = f"{prefix}:{detail}" if detail else prefix
+    return norm(agent), norm(host), label
+
+
 def _best_overlap(items: list[tuple[str, float, float]], independent) -> tuple[float, tuple | None]:
     best, pair = 0.0, None
     for i in range(len(items)):
@@ -546,7 +560,7 @@ def check_a3(trace: list, registry: dict, run: dict, graph) -> dict:
     """Parallelism from T1's subagent_start/subagent_stop spans (not agent_spawn, which fires at launch).
     PASS: >= 1 pair of distinct specialist instances overlaps by >= MIN_OVERLAP_S - TOLERANCE_S; never more
     than the cap at once in the spans or in the registry's live spawn claims; and the registry recorded
-    overlapping claims for different (agent, host) (spans with no matching claims = claims bypassed)."""
+    overlapping claims for different (agent, host, task) (spans with no matching claims = claims bypassed)."""
     w = RunWindow.from_info(run)
     cap = DEFAULT_CAP if run.get("cap") is None else int(run["cap"])
     if cap < 1:
@@ -586,9 +600,9 @@ def check_a3(trace: list, registry: dict, run: dict, graph) -> dict:
         if s is None or not (w.start <= s <= w.end):
             continue
         e = parse_ts(c.get("completed_at"))
-        claims.append((wid, s, min(e, w.end) if e is not None else w.end, c.get("agent"), c.get("host")))
-    reg_best, reg_pair = _best_overlap([(c[0], c[1], c[2], c[3], c[4]) for c in claims],
-                                       lambda a, b: (a[3], a[4]) != (b[3], b[4]))
+        claims.append((wid, s, min(e, w.end) if e is not None else w.end,
+                       _claim_key(c.get("agent"), c.get("host"), c.get("task"))))
+    reg_best, reg_pair = _best_overlap(claims, lambda a, b: a[3] != b[3])
     max_claims = _max_concurrent([(c[1], c[2]) for c in claims], 0)
 
     reasons, bucket = [], None

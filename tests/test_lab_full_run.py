@@ -132,10 +132,14 @@ def _has_word(word, text):
     return re.search(rf"(?<![\w-]){re.escape(word.lower())}(?![\w-])", text) is not None
 
 
-def test_prompt_is_the_audit_command_and_names_targets_only():
+def test_prompt_is_the_engagement_brief_and_names_targets_only():
+    # huntbrain is the session's main agent (--agent huntbrain), so the prompt is its engagement brief,
+    # not `/audit` (which tells the main thread to spawn huntbrain -- in the background, see the argv test).
     data = lab_manifest.load_raw()
     p = lab_full_run.build_prompt(data)
-    assert p.startswith("/audit huntmcp-lab")
+    assert p.startswith("Full engagement: huntmcp-lab")
+    assert "/audit" not in p
+    assert "foreground" in p.lower()
     for t in data["targets"]:
         assert t["name"] in p and str(t["port"]) in p
     assert "hm-lab-juice-shop:3000" in p            # sandboxed-tool alias for container targets
@@ -185,6 +189,59 @@ def test_collect_sees_a_report_draft_written_in_the_window(tmp_path):
     assert run["limit_hit"] is False
 
 
+def _collect_with_stream(tmp_path, lines, exit_status=1):
+    root = tmp_path / "eng"
+    (root / lab_manifest.ENGAGEMENT_SLUG).mkdir(parents=True)
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "stream.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines) + "not json\n")
+    return lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=exit_status,
+                                engagements_root=str(root), reports_root=str(tmp_path / "reports"))
+
+
+def test_collect_marks_a_usage_limit_stop_as_a_limit(tmp_path):
+    # Second real T8 run (2026-12-08): claude exited 1 after 12 min because the 5-hour usage window was
+    # used up. That is a `limit`, not an agent miss -- every unreached check must bucket as limit.
+    run = _collect_with_stream(tmp_path, [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}},
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "rateLimitType": "five_hour"}},
+        {"type": "result", "subtype": "success", "is_error": True,
+         "result": "You've hit your 5-hour limit · resets 12am"}])
+    assert run["limit_hit"] is True
+    assert run["limit_reason"] == "usage-limit:five_hour"
+
+
+def test_collect_does_not_call_a_warning_or_a_clean_run_a_limit(tmp_path):
+    run = _collect_with_stream(tmp_path, [
+        {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}},
+        {"type": "result", "subtype": "success", "is_error": False, "result": "done"}], exit_status=0)
+    assert run["limit_hit"] is False and run["limit_reason"] is None
+
+
+def test_collect_marks_an_exhausted_call_budget_as_a_limit(tmp_path, monkeypatch):
+    # Fourth real T8 run (2026-12-09): huntbrain went recon -> report in 53 min and stopped on the
+    # 500-call budget guard (budget.json calls=501). That stop is a limit, not an agent miss.
+    monkeypatch.delenv("HUNTMCP_MAX_TOOL_CALLS", raising=False)
+    root = tmp_path / "eng"
+    edir = root / lab_manifest.ENGAGEMENT_SLUG
+    edir.mkdir(parents=True)
+    (edir / "budget.json").write_text(json.dumps({"calls": 501, "by_tool": {}}))
+    work = tmp_path / "work"
+    work.mkdir()
+    run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
+                               engagements_root=str(root), reports_root=str(tmp_path / "reports"))
+    assert run["limit_hit"] is True and run["limit_reason"] == "call-budget:501/500"
+    (edir / "budget.json").write_text(json.dumps({"calls": 120}))
+    run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
+                               engagements_root=str(root), reports_root=str(tmp_path / "reports"))
+    assert run["limit_hit"] is False
+
+
+def test_collect_timeout_stop_is_still_a_wall_clock_limit(tmp_path):
+    run = _collect_with_stream(tmp_path, [], exit_status=124)
+    assert run["limit_hit"] is True and run["limit_reason"] == "wall-clock"
+
+
 def test_synthetic_run_goes_through_the_real_evidence_writer(tmp_path):
     import lab_evidence
     work = tmp_path / "work"
@@ -228,9 +285,16 @@ def _evidence_dir(out_root):
 def test_script_is_valid_bash_and_has_no_bypass_flag_or_global_pointer_write():
     assert subprocess.run(["bash", "-n", SCRIPT]).returncode == 0
     text = open(SCRIPT).read()
-    for bad in ("dangerously-skip-permissions", "bypassPermissions", "--permission-mode", "--allowedTools",
+    for bad in ("dangerously-skip-permissions", "bypassPermissions", "dontAsk", "--allowedTools",
                 "--settings", "--max-budget-usd", "switch-engagement.sh set"):
         assert bad not in text, bad
+    # Headless -p has nobody to answer a prompt, so the default mode denies every non-allowlisted call
+    # (first real T8 run, 2026-12-08: setup scripts, memory, httpx all denied; nothing reached a target).
+    # The run uses the same `auto` mode the user's real engagements run in -- the classifier still
+    # judges every call; it is not a bypass. Exactly one --permission-mode, and it must be auto.
+    import re as _re
+    modes = _re.findall(r"--permission-mode[ =](\S+)", text)
+    assert modes == ["auto"], modes
     assert "timeout" in text and "4h30m" in text
     import re
     dur = re.search(r'^WALL_CLOCK="(\w+)"', text, re.M).group(1)
@@ -297,9 +361,15 @@ def test_full_flow_with_a_fake_claude_isolates_env_and_leaves_no_bypass_flag(tmp
     r = _run(["--out-root", str(out)], env)
     assert r.returncode in (0, 1), r.stderr                     # assertions on a fake run fail; plumbing worked
     argv = (fo / "argv.txt").read_text().split("\n")
-    assert argv[0] == "-p" and argv[1].startswith("/audit huntmcp-lab")
+    assert argv[0] == "-p" and argv[1].startswith("Full engagement: huntmcp-lab")
+    # Third real T8 run (2026-12-09): the main thread started huntbrain as a BACKGROUND agent, its own turn
+    # ended, `claude -p` exited and huntbrain was stopped after 10 minutes. huntbrain must be the main agent.
+    j = argv.index("--agent")
+    assert argv[j + 1] == "huntbrain" and argv.count("--agent") == 1
     assert "--output-format" in argv and "stream-json" in argv and "--verbose" in argv
     assert not [a for a in argv if "dangerously" in a or "bypass" in a.lower() or a == "--settings"]
+    i = argv.index("--permission-mode")
+    assert argv[i + 1] == "auto" and argv.count("--permission-mode") == 1
     cenv = dict(ln.split("=", 1) for ln in (fo / "env.txt").read_text().splitlines() if "=" in ln)
     wp = str(out / [d for d in os.listdir(out) if d.startswith("work-")][0])
     assert cenv["HUNTMCP_ACTIVE_POINTER"] == wp + "/active-engagement"

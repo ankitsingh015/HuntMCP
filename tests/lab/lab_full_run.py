@@ -158,8 +158,11 @@ def health(work: str, label: str) -> list[str]:
 # ---------------------------------------------------------------- prompt
 
 def build_prompt(manifest: dict | None = None) -> str:
-    """`/audit huntmcp-lab` + the target table. Names, host URL (Python tools) and lab-net alias (sandboxed
-    tools) only. The test asserts no class name from the matrix appears in it."""
+    """huntbrain's engagement brief + the target table. huntbrain is the session's main agent
+    (`claude -p --agent huntbrain`), so this is not `/audit`: that tells the main thread to spawn huntbrain,
+    which it did in the background, and `-p` then exited and stopped it (third T8 run, 2026-12-09).
+    Names, host URL (Python tools) and lab-net alias (sandboxed tools) only. The test asserts no class
+    name from the matrix appears in it."""
     data = manifest or lab_manifest.load_raw()
     lines = []
     for t in data["targets"]:
@@ -169,10 +172,12 @@ def build_prompt(manifest: dict | None = None) -> str:
                          f"(sandboxed binary tools, on the lab network)")
         else:
             lines.append(f"- {t['name']}: {host} (Python tools only)")
-    return (f"/audit {SLUG}\n\n"
+    return (f"Full engagement: {SLUG}\n\n"
             "Authorised local lab engagement; the engagement config is already in place and every target is "
             "loopback-only. Targets:\n" + "\n".join(lines) + "\n\n"
-            "Run the full engagement as for any real target.\n")
+            "Run the full engagement as for any real target. This is a non-interactive session: you are the "
+            "orchestrator, so run every phase in the foreground until the engagement is complete -- the "
+            "session ends when your turn ends, which stops anything still running in the background.\n")
 
 
 # ---------------------------------------------------------------- collect
@@ -192,6 +197,37 @@ def _any_file_since(root: str, since: float) -> bool:
     return False
 
 
+def _usage_limit(work: str) -> str | None:
+    """'usage-limit:<type>' when the stream shows the account's usage window rejected the run (a limit, not
+    an agent miss), else None. A warning ('allowed_warning') is not a stop."""
+    p = os.path.join(work, "stream.jsonl")
+    if not os.path.isfile(p):
+        return None
+    with open(p, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict) or ev.get("type") != "rate_limit_event":
+                continue
+            info = ev.get("rate_limit_info") or {}
+            if isinstance(info, dict) and info.get("status") == "rejected":
+                return "usage-limit:" + str(info.get("rateLimitType") or "unknown")
+    return None
+
+
+def _budget_exhausted(edir: str) -> str | None:
+    """'call-budget:<used>/<max>' when the engagement's budget guard ran out (a limit, not a miss)."""
+    try:
+        with open(os.path.join(edir, "budget.json"), encoding="utf-8") as fh:
+            used = int((json.load(fh) or {}).get("calls") or 0)
+        cap = int(os.environ.get("HUNTMCP_MAX_TOOL_CALLS", "500"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return f"call-budget:{used}/{cap}" if cap > 0 and used >= cap else None
+
+
 def collect(work: str, *, start: float, end: float, exit_status: int, unhealthy: list[str] | None = None,
             engagements_root: str | None = None, reports_root: str | None = None) -> dict:
     """Copy the run's records into <work> under the standard names lab_evidence.write_from_run_dir reads, and
@@ -209,9 +245,12 @@ def collect(work: str, *, start: float, end: float, exit_status: int, unhealthy:
         import case_store
         _write(os.path.join(work, "case-export.json"), case_store.case_export(db))
     reports = reports_root or os.path.join(REPO, "data", "reports", SLUG)
+    # A `timeout` stop or a rejected usage window is a limit, not a pass and not an agent miss.
+    limit_reason = ("wall-clock" if exit_status == 124 else _usage_limit(work)) or _budget_exhausted(edir)
     run = {"start": _iso(start), "end": _iso(end), "sessions": [],       # sessions come from the stream
            "exit_status": exit_status,
-           "limit_hit": exit_status == 124,                              # `timeout` stop = a limit, not a pass
+           "limit_hit": limit_reason is not None,
+           "limit_reason": limit_reason,
            "unhealthy_targets": sorted(unhealthy or []),
            "artifacts": {"report_draft": os.path.isdir(reports) and _any_file_since(reports, start),
                          "complete_marker": engagement_paths.is_complete(SLUG, engagements_root=root)}}
