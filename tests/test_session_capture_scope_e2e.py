@@ -74,6 +74,42 @@ def test_parent_domain_of_in_scope_wildcard_is_dropped():
     assert not _kept_by_refresh(f".{D}", eng)
 
 
+def test_parent_domain_cookie_kept_when_exact_in_scope_host_is_under_it():
+    # Layout seen on a live engagement: hosts listed one by one (apex NOT in scope), the
+    # app's session cookie is Domain=.acme-test.io. Dropping it made every
+    # capture of that app unauthenticated.
+    eng = _eng([f"app.{D}", f"www.{D}"])
+    assert _kept_by_capture(f".{D}", eng)
+    assert _kept_by_refresh(f".{D}", eng)
+    out = sc._filter_storage_state({"cookies": [_ck(f".{D}")], "origins": []}, eng)
+    assert [c["domain"] for c in out["cookies"]] == [f".{D}"]
+
+
+def test_parent_domain_cookie_kept_for_deeper_exact_host():
+    eng = _eng([f"api.eu.{D}"])
+    assert _kept_by_capture(f".{D}", eng)
+    assert _kept_by_capture(f".eu.{D}", eng)
+
+
+def test_parent_domain_cookie_dropped_when_out_of_scope_covers_the_parent():
+    eng = _eng([f"app.{D}"], [f"*.{D}"])
+    assert _kept_by_capture(f"app.{D}", eng)  # exact in_scope still wins for the host itself
+    assert not _kept_by_capture(f".{D}", eng)
+    assert not _kept_by_refresh(f".{D}", eng)
+    eng2 = _eng([f"app.{D}"], [D])
+    assert not _kept_by_capture(f".{D}", eng2)
+    assert not _kept_by_refresh(f".{D}", eng2)
+
+
+def test_parent_domain_rule_needs_a_leading_dot_and_a_real_parent():
+    eng = _eng([f"app.{D}"])
+    assert not _kept_by_capture(D, eng)        # host-only cookie for the apex host
+    assert not _kept_by_capture(".io", eng)    # TLD-wide cookie
+    assert not _kept_by_refresh(".io", eng)
+    assert not _kept_by_capture(".other.io", eng)
+    assert not _kept_by_capture(f".x{D}", eng)  # suffix but not a parent label
+
+
 def test_wildcard_scope_keeps_leading_dot_domain_cookie_for_its_own_root():
     eng = _eng([f"*.{D}"])
     assert _kept_by_capture(f".{D}", eng)

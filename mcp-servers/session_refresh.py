@@ -202,7 +202,8 @@ def _filter_state(storage: dict, policy: RenewalPolicy) -> dict:
     """Only explicitly in-scope cookies/origins, with the capture's cookie
     attributes (IdP cookies stay in the dedicated profile only)."""
     cookies = [{k: c.get(k) for k in session_capture._COOKIE_KEYS} for c in storage.get("cookies") or []
-               if policy.in_scope(c.get("domain", "").lstrip("."))]
+               if policy.in_scope(c.get("domain", "").lstrip("."))
+               or session_capture._cookie_domain_in_scope(c.get("domain", ""), policy.engagement)]
     origins = [o for o in storage.get("origins") or [] if policy.in_scope(o.get("origin", ""))]
     return {"cookies": cookies, "origins": origins}
 
