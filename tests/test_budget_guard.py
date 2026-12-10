@@ -249,3 +249,16 @@ def test_enforce_is_safe_under_concurrent_calls(monkeypatch, state_path):
     status = budget_guard.check_budget(state_path)
     assert status["calls"] == n
     assert status["by_tool"]["nuclei"] == n
+
+
+def test_default_tool_call_budget_is_1000_when_env_unset():
+    """User decision 2026-12-10: the per-engagement Tier-2 call cap default is 1000.
+    Checked in a fresh interpreter: reloading the module here would swap out
+    BudgetExceeded and break every other test that imported it."""
+    import subprocess
+    import sys
+    env = {k: v for k, v in os.environ.items() if k != "HUNTMCP_MAX_TOOL_CALLS"}
+    mcp_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "mcp-servers")
+    r = subprocess.run([sys.executable, "-c", "import budget_guard; print(budget_guard.MAX_CALLS)"],
+                       check=False, capture_output=True, text=True, env=env, cwd=mcp_dir, timeout=60)
+    assert r.stdout.strip() == "1000", r.stderr

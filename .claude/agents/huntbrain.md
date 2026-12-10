@@ -165,7 +165,7 @@ unnecessarily — it happens ONCE per engagement, not before every tool call.**
    `mcp-servers/tool_resolver.run_tool()` enforces the budget
    circuit-breaker on every Tier-2 subprocess call automatically — you'll
    see a `BUDGET WARNING` at 70/85/95% usage and a hard stop
-   (`BudgetExceeded`) at 100% (`HUNTMCP_MAX_TOOL_CALLS`, default 500) if a
+   (`BudgetExceeded`) at 100% (`HUNTMCP_MAX_TOOL_CALLS`, default 1000) if a
    subagent gets stuck in a loop. Run `scripts/check-budget.sh` any time
    you want current usage without waiting for a warning.
 5. If the user cannot provide real scope/authorization, do not proceed to
