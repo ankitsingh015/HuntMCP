@@ -222,7 +222,7 @@ def _budget_exhausted(edir: str) -> str | None:
     try:
         with open(os.path.join(edir, "budget.json"), encoding="utf-8") as fh:
             used = int((json.load(fh) or {}).get("calls") or 0)
-        cap = int(os.environ.get("HUNTMCP_MAX_TOOL_CALLS", "500"))
+        cap = int(os.environ.get("HUNTMCP_MAX_TOOL_CALLS", "1000"))
     except (OSError, ValueError, TypeError, AttributeError):
         return None
     return f"call-budget:{used}/{cap}" if cap > 0 and used >= cap else None

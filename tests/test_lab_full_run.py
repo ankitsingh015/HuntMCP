@@ -225,13 +225,13 @@ def test_collect_marks_an_exhausted_call_budget_as_a_limit(tmp_path, monkeypatch
     root = tmp_path / "eng"
     edir = root / lab_manifest.ENGAGEMENT_SLUG
     edir.mkdir(parents=True)
-    (edir / "budget.json").write_text(json.dumps({"calls": 501, "by_tool": {}}))
+    (edir / "budget.json").write_text(json.dumps({"calls": 1001, "by_tool": {}}))
     work = tmp_path / "work"
     work.mkdir()
     run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
                                engagements_root=str(root), reports_root=str(tmp_path / "reports"))
-    assert run["limit_hit"] is True and run["limit_reason"] == "call-budget:501/500"
-    (edir / "budget.json").write_text(json.dumps({"calls": 120}))
+    assert run["limit_hit"] is True and run["limit_reason"] == "call-budget:1001/1000"
+    (edir / "budget.json").write_text(json.dumps({"calls": 501}))  # over the old 500 cap, under 1000
     run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
                                engagements_root=str(root), reports_root=str(tmp_path / "reports"))
     assert run["limit_hit"] is False

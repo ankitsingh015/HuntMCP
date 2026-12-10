@@ -13,7 +13,7 @@ to meter dollars it can't actually see.
 
 Budget is per-engagement. Reset by deleting budget.json (do this alongside
 writing a fresh engagement.yaml at Phase 0). Configurable via
-HUNTMCP_MAX_TOOL_CALLS (default 500 -- generous for a full recon+scan+
+HUNTMCP_MAX_TOOL_CALLS (default 1000 -- generous for a full recon+scan+
 exploit pass on one target, low enough to catch a genuinely stuck loop).
 
 CLI usage (what HuntBrain can run via Bash to check status without waiting
@@ -43,7 +43,7 @@ import file_lock
 # whatever active-engagement pointer existed at import time and never
 # picks up a later engagement switch or test override).
 DEFAULT_PATH = engagement_paths.resolve("budget.json", override_env="HUNTMCP_BUDGET_PATH")
-MAX_CALLS = int(os.getenv("HUNTMCP_MAX_TOOL_CALLS", "500"))
+MAX_CALLS = int(os.getenv("HUNTMCP_MAX_TOOL_CALLS", "1000"))
 WARNING_BANDS = (0.70, 0.85, 0.95)
 
 # F2 (UD-2=A): CEM sends real HTTP requests that count against the engagement-
