@@ -4,11 +4,13 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import audit_log  # noqa: E402
 import fanout  # noqa: E402
 import job_runtime  # noqa: E402
 import scan_headers  # noqa: E402
 import scope_guard  # noqa: E402
 import templates_pin  # noqa: E402
+import ui_walk_grant  # noqa: E402
 
 from mcp.server.fastmcp import FastMCP
 
@@ -46,6 +48,57 @@ _batch_no_findings: dict[str, str] = {}
 # There is deliberately NO opt-in: no tool argument, and not engagement.yaml
 # either (agents write that file and the scope hook does not protect it).
 EXCLUDED_TAGS = ("dos", "fuzz", "bruteforce", "local", "txt-service")
+
+# Exploit-style templates: they perform the bug on the live target instead of
+# only detecting it (CVE-2024-12824 resets user 1's -- usually the admin's --
+# WordPress password to a random value; upload templates leave files or
+# webshells behind). nuclei sends these requests itself, so the state-change
+# gate never sees them. Excluded unless the active engagement's human-only,
+# hook-protected ui-walk-authorized.yaml has `nuclei_intrusive: true` for an
+# in-scope target (see _gate_lifted). `instrusive` is an upstream typo carried
+# by real templates (e.g. nacos-create-user). Gating is by tag only, on
+# purpose: untagged templates are not second-guessed here.
+GATED_TAGS = ("intrusive", "instrusive", "file-upload", "fileupload",
+              "file-write", "filewrite", "webshell")
+
+_GATED_NOTE = (" Exploit-style templates (tags: " + ",".join(GATED_TAGS) + ") were excluded: "
+               "this engagement has no human `nuclei_intrusive: true` grant for this target "
+               "(scripts/grant-state-change.sh --nuclei-intrusive).")
+
+
+def _grant_covers(target: str) -> bool:
+    """True only when the human grant covers `target`: `nuclei_intrusive: true`
+    in the active engagement's own grant file (ui_walk_grant enforces literal
+    true, engagement binding, no symlinks and the optional `hosts:` list) AND
+    the host is in engagement.yaml's scope. Any error -> False (gated).
+
+    A comma in `target` always means gated: nuclei splits -u on commas into
+    several targets, while _host_of() sees only the first host, so a granted
+    first host could otherwise carry an ungranted second one past the
+    grant's `hosts:` list (security-review finding). Batch tools already
+    split targets themselves and check each one."""
+    if "," in target:
+        return False
+    try:
+        host = scope_guard._host_of(target)
+        if not host or not ui_walk_grant.nuclei_intrusive_granted(host):
+            return False
+        return bool(scope_guard.is_in_scope(host, scope_guard.load_engagement()))
+    except Exception:  # noqa: BLE001 -- fail closed on any grant/scope error
+        return False
+
+
+def _gate_lifted(target: str) -> bool:
+    """_grant_covers(), plus an audit entry when the gate is lifted, so the AI
+    can later see which scans were allowed to run exploit templates."""
+    if not _grant_covers(target):
+        return False
+    try:
+        audit_log.log_call("nuclei-mcp:intrusive-grant", [scope_guard._host_of(target)],
+                           returncode=0, duration_ms=0.0, block=None)
+    except (OSError, RuntimeError):
+        pass
+    return True
 
 
 def _format_findings(target: str, no_findings_message: str, stdout: str, returncode: int, stderr: str) -> str:
@@ -172,8 +225,13 @@ def _prepare(target: str, args: list[str], no_findings_message: str, timeout: in
     # #216: the DoS/crash-template exclusion is added HERE, the one choke
     # point every single-target and batch entry point goes through, so no
     # caller-built `args` can leave it out.
-    full_args = [*args, "-exclude-tags", ",".join(EXCLUDED_TAGS), "-duc",
+    # The exploit-template gate is decided here too, per target (a batch can
+    # mix granted and non-granted hosts), and merged into the SAME single
+    # -exclude-tags value.
+    excluded = EXCLUDED_TAGS + (() if _gate_lifted(target) else GATED_TAGS)
+    full_args = [*args, "-exclude-tags", ",".join(excluded), "-duc",
                  *scan_headers.get_scan_header_args(target)]
+    # No extra keys here: fanout splats this dict into job_runtime.start_job().
     return {
         "args": full_args,
         "max_wall_seconds": timeout,
@@ -200,9 +258,11 @@ def _start(target: str, args: list[str], timeout: int, no_findings_message: str)
         return f"Error: {e}"
     job_id = result["job_id"]
     _targets[job_id] = (target, no_findings_message)
+    args = prepared["args"]
+    gated = GATED_TAGS[0] in args[args.index("-exclude-tags") + 1].split(",")
     return (f"Started nuclei scan of {target} (job_id=\"{job_id}\"). "
             f"Poll check_scan(\"{job_id}\") until it reports status=done "
-            f"(allow up to {timeout}s).")
+            f"(allow up to {timeout}s)." + (_GATED_NOTE if gated else ""))
 
 
 def _split_targets(targets: str) -> list[str]:
@@ -303,7 +363,11 @@ def _start_batch(targets: str, build_args, no_findings_message: str, timeout: in
     if snapshot["status"] == "running":
         _batch_no_findings[batch_id] = no_findings_message
         _register_batch_job_targets(batch_id, no_findings_message)
-    return _format_batch_start(snapshot, no_findings_message)
+    text = _format_batch_start(snapshot, no_findings_message)
+    gated = [t for t in target_list if not _grant_covers(t)]
+    if gated:
+        text += "\n" + _GATED_NOTE.strip() + " Gated targets: " + ", ".join(gated)
+    return text
 
 
 @app.tool()
@@ -319,7 +383,10 @@ def scan_target(target: str, severity: str = "medium,high,critical", timeout: in
 
     Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
     excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
-    not run it, and no argument re-enables them."""
+    not run it, and no argument re-enables them. Exploit-style templates
+    (tags intrusive/instrusive/file-upload/fileupload/file-write/filewrite/
+    webshell, see GATED_TAGS) are excluded the same way unless the human
+    granted `nuclei_intrusive: true` for this in-scope target."""
     args = ["-u", target, "-severity", severity, "-silent", "-jsonl",
             "-t", templates_pin.TEMPLATES_DIR]
     return _start(target, args, timeout, f"No vulnerabilities found on {target} (severity: {severity}).")
@@ -338,7 +405,10 @@ def scan_with_templates(target: str, templates: str, timeout: int = 300) -> str:
 
     Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
     excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
-    not run it, and no argument re-enables them."""
+    not run it, and no argument re-enables them. Exploit-style templates
+    (tags intrusive/instrusive/file-upload/fileupload/file-write/filewrite/
+    webshell, see GATED_TAGS) are excluded the same way unless the human
+    granted `nuclei_intrusive: true` for this in-scope target."""
     try:
         resolved = _resolve_templates_arg(templates)
     except ValueError as e:
@@ -364,7 +434,10 @@ def scan_batch_target(targets: str, severity: str = "medium,high,critical", time
 
     Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
     excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
-    not run it, and no argument re-enables them."""
+    not run it, and no argument re-enables them. Exploit-style templates
+    (tags intrusive/instrusive/file-upload/fileupload/file-write/filewrite/
+    webshell, see GATED_TAGS) are excluded the same way unless the human
+    granted `nuclei_intrusive: true` for this in-scope target."""
     def build_args(target: str) -> list[str]:
         return ["-u", target, "-severity", severity, "-silent", "-jsonl",
                 "-t", templates_pin.TEMPLATES_DIR]
@@ -383,7 +456,10 @@ def scan_batch_with_templates(targets: str, templates: str, timeout: int = 300) 
 
     Templates tagged dos/fuzz/bruteforce/local/txt-service are ALWAYS
     excluded (#216, see EXCLUDED_TAGS) -- naming one in `templates` does
-    not run it, and no argument re-enables them."""
+    not run it, and no argument re-enables them. Exploit-style templates
+    (tags intrusive/instrusive/file-upload/fileupload/file-write/filewrite/
+    webshell, see GATED_TAGS) are excluded the same way unless the human
+    granted `nuclei_intrusive: true` for this in-scope target."""
     try:
         resolved = _resolve_templates_arg(templates)
     except ValueError as e:
