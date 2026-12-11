@@ -51,7 +51,6 @@ _CONDS = [
 @pytest.fixture
 def cem_db(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     eng = tmp_path / "engagement.yaml"
     eng.write_text("target: t.example\nin_scope:\n  - t.example\nout_of_scope: []\n")

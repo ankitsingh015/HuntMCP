@@ -92,10 +92,6 @@ def _confirm_hook_edit(monkeypatch):
     )
 
 
-def _no_budget(monkeypatch):
-    monkeypatch.setattr(job_runtime, "_enforce_budget", lambda name: None)
-
-
 def _no_audit(monkeypatch):
     monkeypatch.setattr(job_runtime, "_log_call", lambda *a, **k: None)
 
@@ -154,7 +150,6 @@ def test_canary_secret_never_leaks_across_the_full_job_lifecycle(monkeypatch):
     just as real a failure."""
     canary = f"huntmcp-canary-{uuid.uuid4().hex}"
     monkeypatch.setenv("HUNTMCP_TEST_CANARY_SECRET", canary)
-    _no_budget(monkeypatch)
     _no_audit(monkeypatch)
 
     jobs: dict = {}
@@ -196,7 +191,6 @@ def test_canary_secret_never_leaks_even_on_forced_kill_termination(monkeypatch):
     is not an excuse for either property to slip."""
     canary = f"huntmcp-canary-{uuid.uuid4().hex}"
     monkeypatch.setenv("HUNTMCP_TEST_CANARY_SECRET", canary)
-    _no_budget(monkeypatch)
     _no_audit(monkeypatch)
 
     jobs: dict = {}
@@ -243,7 +237,6 @@ def test_legitimate_job_still_succeeds_across_the_same_lifecycle(monkeypatch):
     "pass"). A real, legitimate curl call through the exact same
     create->pause->resume->terminate lifecycle must still return real,
     correct output."""
-    _no_budget(monkeypatch)
     _no_audit(monkeypatch)
 
     jobs: dict = {}
@@ -305,7 +298,6 @@ def test_sandbox_alone_provides_no_scope_enforcement_if_the_hook_is_bypassed(mon
     architecture change requiring the same explicit human decision S5's
     own "Non-goals" line already called out, not something to silently
     update this test to match."""
-    _no_budget(monkeypatch)
     _no_audit(monkeypatch)
     jobs: dict = {}
     # No engagement.yaml, no hook invocation anywhere in this test -- only
@@ -515,7 +507,6 @@ def test_hook_tamper_attempt_is_still_blocked_while_a_sandboxed_job_is_running(m
     tracker's own line "S5+S6 individually do not satisfy S-GATE" is
     actually pointing at: individually-passing tests for each control
     don't prove they still both hold when exercised at the same time."""
-    _no_budget(monkeypatch)
     _no_audit(monkeypatch)
     jobs: dict = {}
     started = job_runtime.start_job(

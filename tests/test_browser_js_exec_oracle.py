@@ -86,11 +86,6 @@ def base():
     t.join(timeout=5)
 
 
-@pytest.fixture(autouse=True)
-def _no_budget(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
-
-
 def _check(url):
     return asyncio.run(browser_confirm.check_js_execution(url, MARKER, wait_ms=200))
 

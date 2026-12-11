@@ -39,7 +39,6 @@ def _run(stack, tmp_path_factory, scope, vulnerable=True):
         pytest.skip("needs podman + the mock IdP image")
     mp = pytest.MonkeyPatch()
     stack.callback(mp.undo)
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
     idp_login = MockIdP(interactive=True)
     stack.callback(idp_login.close)
@@ -182,7 +181,6 @@ def test_canary_walk_never_submits_idp_login(tmp_path_factory):
     with contextlib.ExitStack() as stack:
         mp = pytest.MonkeyPatch()
         stack.callback(mp.undo)
-        mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
         mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
         idp_login = MockIdP(interactive=True)
         stack.callback(idp_login.close)

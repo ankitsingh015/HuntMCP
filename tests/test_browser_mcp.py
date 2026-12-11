@@ -71,7 +71,6 @@ def test_normalize_links_strips_whitespace_from_text_and_href():
 # above, just for the new module-level dict instead of a pure function.
 
 def test_start_manual_intervention_refuses_when_already_open(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda name: None)
     sf = "/tmp/does-not-matter.json"
     browser_confirm._live_interventions[sf] = browser_confirm._LiveIntervention(
         None, None, None, None, time.monotonic()

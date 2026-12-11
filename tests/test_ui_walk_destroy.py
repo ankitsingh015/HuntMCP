@@ -27,7 +27,6 @@ def _scope(u):
 
 def _run(vulnerable, factory, start="/items"):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(factory.mktemp("uw")))
     app = serve(vulnerable=vulnerable)
     alice_id = app.seed_item(ALICE)

@@ -77,8 +77,8 @@ def build_close_out(db_path: str | None = None) -> dict:
 
 def save_close_out(record: dict, path: str | None = None) -> str:
     """SECURITY/correctness: close-out.json is the same per-engagement
-    JSON state-file shape file_lock.py's own docstring exists for (budget.
-    json/work-registry.json/findings-seen.json/scan-escalation.json all
+    JSON state-file shape file_lock.py's own docstring exists for (work-registry.json/
+    findings-seen.json/scan-escalation.json all
     lock this exact read-modify-write shape) -- a code-review finding
     caught this module using plain open() with no locking, unlike its
     scan_escalation.py sibling built in the same batch, which already had

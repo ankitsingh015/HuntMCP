@@ -45,7 +45,6 @@ FetchResult = srv.http_probe.FetchResult
 @pytest.fixture
 def case_db(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     eng = tmp_path / "engagement.yaml"
     eng.write_text("target: t.example\nin_scope:\n  - t.example\nout_of_scope: []\n")
@@ -146,21 +145,6 @@ def test_fetch_with_provenance_bad_headers_json_is_a_clean_error(case_db, monkey
 
     assert "error" in out
     assert not called
-
-
-def test_fetch_with_provenance_budget_exhausted_is_graceful(case_db, monkeypatch):
-    fid = _finding()
-    monkeypatch.setattr(srv, "_enforce_budget", lambda name: (_ for _ in ()).throw(
-        srv.BudgetExceeded("engagement Tier-2 cap reached")))
-    called = []
-    monkeypatch.setattr(srv.http_probe, "fetch", lambda *a, **k: called.append(1) or FetchResult(
-        status=200, body="", error=None, headers={}))
-
-    out = json.loads(srv.fetch_with_provenance(fid, "https://t.example/doc/1"))
-
-    assert "error" in out
-    assert out.get("incomplete") is True
-    assert not called, "a request must never fire after budget enforcement raises"
 
 
 def test_fetch_with_provenance_posts_custom_method_and_body(case_db, monkeypatch):

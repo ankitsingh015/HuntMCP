@@ -33,7 +33,6 @@ def _scope(u):
 
 def _walk(vulnerable, tmp_path_factory, start, mode="map", grant=None, max_pages=80):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     # isolation: the canary registry must never touch the live engagement
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
     app = serve(vulnerable=vulnerable)
@@ -281,12 +280,12 @@ def test_pass2_derive_keyerror_cannot_replace_stop(tmp_path, monkeypatch):
     w.inv["pass2_events"].append(dict(COOKIE_EV, via="route.fetch"))
 
     async def stop(_pages):
-        raise ui_walk._Stop("budget_exhausted", "budget exhausted during canary submits")
+        raise ui_walk._Stop("time_limit", "wall-clock limit reached during canary submits")
 
     w._detect_sinks = stop
     with pytest.raises(ui_walk._Stop) as ei:
         asyncio.run(w.after_map())
-    assert ei.value.status == "budget_exhausted"
+    assert ei.value.status == "time_limit"
 
 
 def test_pass2_fetch_cookie_event_has_page_template_without_p2_rec(tmp_path):

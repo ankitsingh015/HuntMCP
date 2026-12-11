@@ -40,7 +40,6 @@ def _iso(monkeypatch, tmp_path):
     roster.write_text("identities:\n  throwaway:\n    note: t\n    profile_dir: /x/t\n    disposable: true\n"
                       "  keep:\n    note: k\n    profile_dir: /x/k\n")
     monkeypatch.setenv("HUNTMCP_TEST_IDENTITIES", str(roster))
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
 
 
 def _human_confirms(plan):

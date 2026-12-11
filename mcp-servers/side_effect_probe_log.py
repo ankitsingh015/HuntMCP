@@ -25,7 +25,7 @@ a confirmed clean rejection). list_probes(status="uncertain") is the
 actual post-engagement check: every row where success could not be ruled
 out, in one place, instead of buried in a transcript.
 
-State is per-engagement, reset alongside engagement.yaml/budget.json.
+State is per-engagement, reset alongside engagement.yaml.
 
 CLI usage:
     python3 mcp-servers/side_effect_probe_log.py record <endpoint> <provably_invalid_field> \\

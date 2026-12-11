@@ -47,7 +47,6 @@ def _mirror(inv):
 def _iso(monkeypatch, tmp_path):
     monkeypatch.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path / "ui-walk"))
     monkeypatch.delenv("HUNTMCP_UPSTREAM_PROXY", raising=False)
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
 
 
 @pytest.fixture
@@ -94,9 +93,8 @@ class _Spies:
 
 
 def _walk_isolated(tmp_path_factory, start, app, *, spies=False, **kw):
-    """One walk with its own registry dir and budget stub (module fixtures)."""
+    """One walk with its own registry dir (module fixtures)."""
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
     mp.delenv("HUNTMCP_UPSTREAM_PROXY", raising=False)
     sp = _Spies(mp) if spies else None
@@ -618,7 +616,7 @@ def test_teardown_goes_through_mirror(proxy, tmp_path, monkeypatch):
     assert Counter(app.requests) == Counter(proxy.paths_for_port(app.port))
 
 
-# ------------------------------------------------------------- validator hardening / setup_mirror / detail / budget
+# ------------------------------------------------------------- validator hardening / setup_mirror / detail / pacing
 
 @requires_browser
 def test_launch_gets_rebuilt_proxy_string(proxy, tmp_path, monkeypatch):
@@ -678,7 +676,7 @@ def test_proxy_dies_after_preflight_is_proxy_unreachable(tmp_path_factory, monke
 
 
 @requires_browser
-def test_direct_comparison_is_charged_to_the_budget_once(tmp_path_factory):
+def test_direct_comparison_is_paced_once(tmp_path_factory):
     p = StandinProxy()
     app = serve(refuse_proxied=True)
     timeline: list[str] = []
@@ -687,7 +685,13 @@ def test_direct_comparison_is_charged_to_the_budget_once(tmp_path_factory):
     mp.delenv("HUNTMCP_UPSTREAM_PROXY", raising=False)
     real_launch = browser_confirm._launch_kwargs
     mp.setattr(browser_confirm, "_launch_kwargs", lambda *a, **k: (timeline.append("launch"), real_launch(*a, **k))[1])
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: (timeline.append("budget"), {})[1])
+    real_pace = ui_walk._Walker._pace
+
+    async def paced(self):
+        timeline.append("pace")
+        return await real_pace(self)
+
+    mp.setattr(ui_walk._Walker, "_pace", paced)
     try:
         # /tall: one page load, nothing to click, no window.name reload
         inv = asyncio.run(ui_walk.walk(app.base_url + "/tall", "map", scope_check=_scope, max_pages=1,
@@ -698,8 +702,8 @@ def test_direct_comparison_is_charged_to_the_budget_once(tmp_path_factory):
         app.close()
         p.stop()
     assert _mirror(inv)["reason"] == "target refused proxied traffic"
-    # proxied start load (1 charge), relaunch direct, the direct comparison load (exactly 1 charge)
-    assert timeline == ["launch", "budget", "launch", "budget"], timeline
+    # proxied start load (paced once), relaunch direct, the direct comparison load (paced exactly once)
+    assert timeline == ["launch", "pace", "launch", "pace"], timeline
 
 
 # ---- fix wave item 5: the mid-walk "blocked" error names the host only ------

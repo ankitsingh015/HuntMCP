@@ -62,9 +62,9 @@ looking at a fresh URL and deciding what to test first.
 - If a request or scan hangs for an extended time, move on rather than
   blocking the rest of the engagement on it.
 - Stop only when no new attack surface appears after two full passes, or
-  the Tier-2 tool-call budget is exhausted (`budget_guard.py`'s
-  `HUNTMCP_MAX_TOOL_CALLS`, default 500 -- this is now an enforced
-  circuit-breaker, not just a guideline).
+  the target keeps blocking requests (429s, WAF block pages) even after
+  you slow down. There is no tool-call count cap; the audit log records
+  what was tried.
 - Write back every confirmed bug and every triager-closed false positive
   to the Lessons Registry immediately (see the `knowledge-loading` skill)
   -- don't batch this for later.

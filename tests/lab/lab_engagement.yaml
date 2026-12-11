@@ -1,6 +1,6 @@
 # The lab's own engagement (slug: huntmcp-lab). LOCALHOST ONLY. lab-up copies this
 # to data/engagements/huntmcp-lab/engagement.yaml (gitignored runtime state).
-# No bypass: the scope gate, budget guard and per-request rate floor stay on, and
+# No bypass: the scope gate and per-request rate floor stay on, and
 # no state-change class is pre-authorized.
 target: huntmcp-lab
 in_scope:

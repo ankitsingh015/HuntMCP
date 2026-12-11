@@ -20,7 +20,7 @@ class _FakeTTY(io.StringIO):
 def _isolated_active_engagement(monkeypatch, tmp_path):
     """Every test in this file must be isolated from whatever real
     engagement (if any) is actually active in this repo right now.
-    scope_guard/budget_guard/audit_log/etc. correctly follow WHICHEVER
+    scope_guard/audit_log/etc. correctly follow WHICHEVER
     engagement is currently active (by design -- confirmed live: a real
     active engagement correctly overrides a test's own chdir()'d
     engagement.yaml, exactly as intended). That means a stale
@@ -311,7 +311,6 @@ def test_issue129_allows_in_scope_curl_piped_into_python(monkeypatch, tmp_path):
     (tmp_path / "engagement.yaml").write_text(
         "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
     )
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: None)
     payload = {"tool_name": "Bash", "tool_input": {
         "command": 'curl -s https://realtarget-corp.com/api | python3 -c "import sys, json; print(json.load(sys.stdin))"',
@@ -492,7 +491,7 @@ def test_reads_env_file_ignores_prose_mentioning_env_in_a_heredoc():
 
 def _run_main(monkeypatch, payload):
     # scope_guard.DEFAULT_PATH is bound from HUNTMCP_ENGAGEMENT_PATH once at
-    # import time (same pattern as budget_guard.MAX_CALLS), so it can't be
+    # import time, so it can't be
     # overridden per-test via env var after the fact -- tests that need a
     # real engagement.yaml instead chdir into a tmp_path containing one at
     # the literal default relative name, which open() resolves at call time.
@@ -703,11 +702,11 @@ def test_main_allows_in_scope_target_behind_a_wrapper(monkeypatch, tmp_path, wra
     assert _run_main(monkeypatch, payload) == 0, f"{wrapped_command!r} should still be allowed"
 
 
-def test_main_still_audits_and_budgets_a_wrapped_curl_call(monkeypatch, tmp_path):
-    """The curl/wget budget-enforcement+audit-logging block at the end of
-    main() reused the same unwrapped _first_word() check -- a wrapped call
-    that reached the scope check successfully (fixed above) must also still
-    hit budget_guard/audit_log, not just the scope decision."""
+def test_main_still_audits_a_wrapped_curl_call(monkeypatch, tmp_path):
+    """The curl/wget audit-logging block at the end of main() reused the same
+    unwrapped _first_word() check -- a wrapped call that reached the scope
+    check successfully (fixed above) must also still hit audit_log, not just
+    the scope decision."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "engagement.yaml").write_text(
         "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
@@ -962,13 +961,11 @@ def test_main_blocks_curl_rl_wrapper_to_out_of_scope_target(monkeypatch, tmp_pat
     assert _run_main(monkeypatch, payload) == 2
 
 
-def test_main_curl_rl_wrapper_in_scope_enforces_budget_and_logs_audit(monkeypatch, tmp_path):
+def test_main_curl_rl_wrapper_in_scope_logs_audit(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "engagement.yaml").write_text(
         "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
     )
-    budget_calls = []
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: budget_calls.append(name))
     audit_calls = []
     monkeypatch.setattr(
         hook, "_log_call",
@@ -978,7 +975,6 @@ def test_main_curl_rl_wrapper_in_scope_enforces_budget_and_logs_audit(monkeypatc
     )
     payload = {"tool_name": "Bash", "tool_input": {"command": "scripts/curl-rl.sh -s https://realtarget-corp.com/api"}}
     assert _run_main(monkeypatch, payload) == 0
-    assert budget_calls == ["curl-rl.sh"]
     assert audit_calls == [("curl-rl.sh", ["-s", "https://realtarget-corp.com/api"], None, 0.0, None)]
 
 
@@ -991,19 +987,16 @@ def test_main_allows_raw_curl_to_in_scope_target(monkeypatch, tmp_path):
     # __file__, not cwd, so it survives monkeypatch.chdir(tmp_path) -- must
     # be stubbed explicitly here or this test would append a real line to
     # the repo's own data/audit.jsonl on every test run.
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: None)
     payload = {"tool_name": "Bash", "tool_input": {"command": "curl https://realtarget-corp.com/api"}}
     assert _run_main(monkeypatch, payload) == 0
 
 
-def test_main_curl_in_scope_enforces_budget_and_logs_audit(monkeypatch, tmp_path):
+def test_main_curl_in_scope_logs_audit(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "engagement.yaml").write_text(
         "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
     )
-    budget_calls = []
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: budget_calls.append(name))
     audit_calls = []
     monkeypatch.setattr(
         hook, "_log_call",
@@ -1013,53 +1006,31 @@ def test_main_curl_in_scope_enforces_budget_and_logs_audit(monkeypatch, tmp_path
     )
     payload = {"tool_name": "Bash", "tool_input": {"command": "curl -s https://realtarget-corp.com/api"}}
     assert _run_main(monkeypatch, payload) == 0
-    assert budget_calls == ["curl"]
     assert audit_calls == [("curl", ["-s", "https://realtarget-corp.com/api"], None, 0.0, None)]
 
 
-def test_main_curl_budget_exceeded_blocks(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / "engagement.yaml").write_text(
-        "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
-    )
-
-    def _raise(name):
-        raise hook.BudgetExceeded("500/500 Tier-2 calls used")
-
-    monkeypatch.setattr(hook, "_enforce_budget", _raise)
-    logged = []
-    monkeypatch.setattr(hook, "_log_call", lambda *a, **k: logged.append(a))
-    payload = {"tool_name": "Bash", "tool_input": {"command": "curl https://realtarget-corp.com/api"}}
-    assert _run_main(monkeypatch, payload) == 2
-    assert logged == []  # budget block happens before the audit-log call
-
-
-def test_main_nmap_in_scope_does_not_double_count_budget_or_audit(monkeypatch, tmp_path):
-    """Regression: nmap/nuclei/etc. already get budgeted/audited exactly
-    once via their own MCP server's tool_resolver.run_tool() call -- the
-    hook must not also call budget_guard/audit_log for them, or every raw-
-    Bash invocation of a wrapped tool would double-count against the shared
-    Tier-2 budget."""
+def test_main_nmap_in_scope_does_not_double_audit(monkeypatch, tmp_path):
+    """Regression: nmap/nuclei/etc. already get audited exactly once via their
+    own MCP server's tool_resolver.run_tool() call -- the hook must not also
+    call audit_log for them, or every raw-Bash invocation of a wrapped tool
+    would be logged twice."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "engagement.yaml").write_text(
         "target: realtarget-corp.com\nin_scope:\n  - realtarget-corp.com\nout_of_scope: []\n"
     )
     called = []
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: called.append(("budget", name)))
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: called.append(("audit", a)))
     payload = {"tool_name": "Bash", "tool_input": {"command": "nmap -p 80 realtarget-corp.com"}}
     assert _run_main(monkeypatch, payload) == 0
     assert called == []
 
 
-def test_main_curl_dev_infra_host_does_not_call_budget_or_audit(monkeypatch, tmp_path):
+def test_main_curl_dev_infra_host_does_not_audit(monkeypatch, tmp_path):
     """A curl with no real, non-exempt host (dev-infra allowlist) has empty
-    candidates and returns before ever reaching the budget/audit insertion
-    point -- ordinary package-fetching curls must never count against the
-    Tier-2 budget or appear in the audit trail."""
+    candidates and returns before ever reaching the audit insertion point --
+    ordinary package-fetching curls must never appear in the audit trail."""
     monkeypatch.chdir(tmp_path)
     called = []
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: called.append(("budget", name)))
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: called.append(("audit", a)))
     payload = {
         "tool_name": "Bash",
@@ -1360,7 +1331,6 @@ def test_bypass_host_in_bash_is_blocked(monkeypatch, tmp_path, command):
 def test_legit_dev_and_filename_commands_still_pass(monkeypatch, tmp_path, command):
     monkeypatch.chdir(tmp_path)
     _write_target_engagement(tmp_path)
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: None)
     payload = {"tool_name": "Bash", "tool_input": {"command": command}}
     assert _run_main(monkeypatch, payload) == 0, command
@@ -1371,7 +1341,6 @@ def test_private_ip_passes_hook_when_explicitly_in_scope(monkeypatch, tmp_path):
     (tmp_path / "engagement.yaml").write_text(
         "target: lab\nin_scope:\n  - '10.88.0.*'\nout_of_scope: []\n"
     )
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: None)
     payload = {"tool_name": "mcp__httpx-mcp__screenshot_hosts", "tool_input": {"domains": "10.88.0.7"}}
     assert _run_main(monkeypatch, payload) == 0
@@ -1457,7 +1426,6 @@ def test_bare_ip_in_bash_is_blocked_end_to_end(monkeypatch, tmp_path, command):
 def test_in_scope_bare_ip_in_bash_passes(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "engagement.yaml").write_text("target: lab\nin_scope:\n  - '10.88.0.*'\nout_of_scope: []\n")
-    monkeypatch.setattr(hook, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(hook, "_log_call", lambda *a, **k: None)
     payload = {"tool_name": "Bash", "tool_input": {"command": "nmap -sV 10.88.0.7"}}
     assert _run_main(monkeypatch, payload) == 0

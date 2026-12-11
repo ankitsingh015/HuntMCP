@@ -26,7 +26,6 @@ _spec.loader.exec_module(idor_mcp)
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 
@@ -121,14 +120,6 @@ def test_tool_reports_protected_in_patched_mode(env, patched_app, monkeypatch):
     out = _call(patched_app, emit_finding=True)
     assert "PROTECTED" in out and "LEAKED" not in out
     assert not os.path.exists(env / "case.db") or _rows("SELECT * FROM findings", env) == []
-
-
-def test_tool_charges_the_tier2_budget_once_per_real_request(env, vulnerable_app, monkeypatch):
-    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
-    calls = []
-    monkeypatch.setattr(idor_mcp, "_enforce_budget", lambda name: calls.append(name))
-    _call(vulnerable_app)
-    assert calls == ["idor-mcp"] * len(vulnerable_app.request_log) == ["idor-mcp"] * 7
 
 
 def test_tool_refuses_a_state_changing_step_without_a_human_approval(env, vulnerable_app, monkeypatch):
@@ -459,14 +450,6 @@ def test_matrix_tool_writes_the_audit_log_on_every_path(env, vulnerable_app, mon
     _matrix_call(vulnerable_app)
     lines = [json.loads(line) for line in open(env / "audit.jsonl")]
     assert len([e for e in lines if "replay_authz_matrix" in json.dumps(e)]) == 2
-
-
-def test_matrix_tool_charges_the_budget_per_request(env, vulnerable_app, monkeypatch):
-    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
-    calls = []
-    monkeypatch.setattr(idor_mcp, "_enforce_budget", lambda name: calls.append(name))
-    _matrix_call(vulnerable_app)
-    assert len(calls) == len(vulnerable_app.request_log) > 0
 
 
 # --- sixth/seventh review: the human token is bound to the exact workflow ----------------------

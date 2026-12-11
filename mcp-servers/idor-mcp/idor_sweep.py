@@ -155,10 +155,7 @@ def check_one_id(url_template: str, object_id: str, method: str,
                   owner_headers: dict[str, str], other_headers: dict[str, str],
                   body_template: str | None, timeout_s: float) -> IdVerdict:
     """The actual per-id work (2 real HTTP requests -- one per identity),
-    factored out of sweep_idor() so a caller that needs to enforce a
-    budget/rate-limit PER ID (not once for an entire batch, which would
-    undercount how many real requests a large object_ids list actually
-    sends -- see idor-mcp/server.py's own comment on this) can call this
+    factored out of sweep_idor() so a caller can call this
     directly in its own loop instead of only getting an all-or-nothing
     batch function."""
     url = url_template.replace("{id}", object_id)
@@ -184,11 +181,8 @@ def sweep_idor(url_template: str, object_ids: list[str], method: str = "GET",
                body_template: str | None = None,
                timeout_s: float = DEFAULT_TIMEOUT_S) -> SweepResult:
     """Convenience batch wrapper around check_one_id() for direct/test use
-    with no budget accounting -- idor-mcp/server.py's actual tool handler
-    calls check_one_id() itself in a loop instead, so it can enforce the
-    Tier-2 budget once per id (2 real requests) rather than once per
-    sweep_idor() call, which would undercount a large object_ids list's
-    real request volume. url_template must contain a literal `{id}`
+    -- idor-mcp/server.py's actual tool handler calls check_one_id() itself
+    in a loop instead. url_template must contain a literal `{id}`
     placeholder (e.g. "https://target.com/api/orders/{id}"). For each id
     in object_ids (each one known to actually belong to the OWNER
     identity), fetches it once as OWNER (the baseline -- confirms the id
@@ -317,7 +311,7 @@ def _classify_guess(resp: FetchResult) -> tuple[str, str]:
 def check_one_guess(url_template: str, object_id: str, method: str, headers: dict[str, str],
                      body_template: str | None, timeout_s: float) -> GuessVerdict:
     """The actual per-guess work (1 real HTTP request), factored out the same
-    way check_one_id() is so a caller enforcing budget per guess can call
+    way check_one_id() is so a caller can call
     this directly in its own loop."""
     url = url_template.replace("{id}", object_id)
     body = body_template.replace("{id}", object_id) if body_template else None
@@ -330,13 +324,12 @@ def sweep_idor_guess(url_template: str, known_id: str, method: str = "GET",
                       cookie_header: str | None = None, bearer_token: str | None = None,
                       guess_count: int = 10, body_template: str | None = None,
                       timeout_s: float = DEFAULT_TIMEOUT_S) -> GuessSweepResult:
-    """Convenience batch wrapper (no budget accounting -- idor-mcp/server.py's
-    guess_idor tool calls check_one_guess() itself in a loop, same reasoning
-    as sweep_idor()/check_one_id()) for single-credential ID-guess testing.
+    """Convenience batch wrapper (idor-mcp/server.py's guess_idor tool calls
+    check_one_guess() itself in a loop, same as sweep_idor()/check_one_id()) for single-credential ID-guess testing.
     Confirms known_id itself still works with this credential FIRST -- same
     "don't trust anything built on a dead credential" lesson as
     SweepResult.owner_baseline_failure_warning() above, applied preemptively
-    here instead of after the fact: there's no point spending budget on N
+    here instead of after the fact: there's no point spending requests on N
     guesses if the one id already known to work doesn't. If that baseline
     check fails, returns immediately with baseline_ok=False and no guesses
     attempted."""

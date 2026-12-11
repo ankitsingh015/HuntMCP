@@ -11,10 +11,9 @@ method-specific `nonidempotent_approval` that lists that exact method.
 This is a SEPARATE gate from:
   * E3  -- finding must be CONFIRMED/IMPACT_PROVEN, signature valid  (runs first)
   * F1  -- outbound URL must be in scope                            (runs after UD-4)
-  * F2  -- engagement + per-finding request budget                  (runs after F1)
 
 Ordering per trial in run_intervention:
-  pin -> perturbation -> method_check (UD-4) -> scope_check (F1) -> budget_cb (F2) -> fetch
+  pin -> perturbation -> method_check (UD-4) -> scope_check (F1) -> budget_cb (engine hook) -> fetch
 
 The authoritative method is `req.get("method", "GET")` of the fully-resolved
 per-trial request -- the exact value passed to fetch_fn. Approval is persisted in
@@ -59,7 +58,6 @@ def _isolate(monkeypatch, tmp_path):
 @pytest.fixture
 def cem(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 
@@ -394,18 +392,6 @@ def test_oos_target_with_valid_approval_is_blocked_by_scope(cem, tmp_path, monke
     monkeypatch.setattr(srv.http_probe, "fetch", spy)
     out = json.loads(srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid, k=3))
     assert "error" in out and "scope" in out["error"].lower()       # F1, not a method refusal
-    assert spy.calls == []
-
-
-def test_in_scope_approved_post_but_exhausted_budget_is_blocked_by_budget(cem, tmp_path, monkeypatch):
-    _with_engagement(tmp_path, monkeypatch)
-    fid, cid, _ = _define(method="POST", approval=_APPROVAL)
-    monkeypatch.setattr(srv, "_enforce_cem_finding",
-                        lambda _fid: (_ for _ in ()).throw(srv.BudgetExceeded("per-finding ceiling")))
-    spy = _Spy()
-    monkeypatch.setattr(srv.http_probe, "fetch", spy)
-    out = json.loads(srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid, k=3))
-    assert "error" in out and "budget" in out["error"].lower()      # F2, not a method refusal
     assert spy.calls == []
 
 

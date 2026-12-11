@@ -36,7 +36,6 @@ def _iso(monkeypatch, tmp_path):
 
 def _run_once(vulnerable, tmp_path_factory, grant):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
     app = serve(vulnerable=vulnerable)
     inv = _canary(app, tmp_path_factory.mktemp("shots"), grant, max_pages=12)
@@ -116,7 +115,6 @@ def test_pass2_sends_only_deliberate_submits(vuln):
 
 @requires_browser
 def test_pass2_respects_submit_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     try:
         inv = _canary(app, tmp_path, Grant(True, [], 1), max_pages=12)
@@ -164,7 +162,6 @@ def test_pass2_submit_window_never_sends_a_delete(vuln):
 
 @requires_browser
 def test_pass2_grant_hosts_enforced_on_every_send(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     try:
         inv = asyncio.run(ui_walk.walk(app.base_url + "/contact", "canary", cookie_header=app.login_cookie(),

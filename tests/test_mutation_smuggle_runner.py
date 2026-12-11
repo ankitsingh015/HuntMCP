@@ -1,5 +1,5 @@
 """Spec 3c, Task 4: Runner.run_smuggling -- the gates around the probes (grant, scope,
-payment host, host cap, cumulative cap, budget, block signal), browser-free."""
+payment host, host cap, cumulative cap, block signal), browser-free."""
 
 import asyncio
 import os
@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "ui_walk_target"))
 import browser_confirm  # noqa: E402
 import mutation_runner as MR  # noqa: E402
 import mutation_smuggle as S  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
 from smuggle_server import SmuggleServer  # noqa: E402
 from ui_walk_grant import Grant  # noqa: E402
 
@@ -27,7 +26,6 @@ STALL, TIMEOUT = 0.6, 1.2
 @pytest.fixture(autouse=True)
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path))
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     monkeypatch.setattr(S, "TIMEOUT_S", TIMEOUT)
     made = []
 
@@ -164,22 +162,6 @@ def test_max_sent_stops_probes(env):
     go(r)
     assert r.res["sent"] == 2 and hosts(r)["127.0.0.1"]["verdict"] == "inconclusive"
     assert r.res["status"] == "max_sent"
-
-
-def test_budget_exhausted_stops_and_sets_status(env, monkeypatch):
-    s = env("patched")
-    calls = {"n": 0}
-
-    def enforce(*_a, **_k):
-        calls["n"] += 1
-        if calls["n"] > 2:
-            raise BudgetExceeded("budget gone")
-        return {}
-
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", enforce)
-    r = runner([f"http://127.0.0.1:{s.port}/a"])
-    go(r)
-    assert r.res["sent"] == 2 and r.res["status"] == "budget_exhausted"
 
 
 def test_429_stops_the_host_as_blocked(env, monkeypatch):

@@ -78,7 +78,6 @@ def port():
 
 @pytest.fixture(autouse=True)
 def _seams(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     real = browser_confirm._launch_kwargs
     monkeypatch.setattr(browser_confirm, "_launch_kwargs", lambda headless=False, **k: real(headless=True, **k))
 

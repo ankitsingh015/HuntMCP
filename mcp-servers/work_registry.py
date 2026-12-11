@@ -11,7 +11,7 @@ jwt-agent/graphql-agent -- were already spawned for which host. This
 registry survives that, since it lives on disk, not in HuntBrain's own
 conversation context.
 
-State is per-engagement, reset alongside engagement.yaml/budget.json.
+State is per-engagement, reset alongside engagement.yaml.
 
 CLI usage (what HuntBrain runs via Bash around each specialist spawn):
     python3 mcp-servers/work_registry.py claim <agent> <host> <task>
@@ -66,8 +66,7 @@ STALE_AFTER_SECONDS = int(os.getenv("HUNTMCP_WORK_STALE_AFTER_S", str(2 * 60 * 6
 
 # Bounded fan-out (#162): at most this many specialist spawns made through
 # claim_work() may be live at once. A small fixed width keeps parallel
-# fan-out from burning the engagement budget or piling concurrent load on a
-# target; fanout.py's own start_work() rows are not spawns and don't count.
+# fan-out from piling concurrent load on a target; fanout.py's own start_work() rows are not spawns and don't count.
 # A spawn that runs past STALE_AFTER_SECONDS stops counting, like any stale
 # entry. A non-integer value falls back to 3 rather than breaking every
 # importer (fanout.py / nuclei-mcp).

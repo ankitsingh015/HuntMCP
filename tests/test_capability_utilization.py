@@ -67,7 +67,7 @@ def test_capability_utilization_module_is_offline_read_only():
         first = src.index('"""')
         second = src.index('"""', first + 3)
         src = src[second + 3:]
-    forbidden = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard", "budget_guard"]
+    forbidden = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard"]
     for name in forbidden:
         assert name not in src, f"capability_utilization.py must not reference {name!r}"
 

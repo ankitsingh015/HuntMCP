@@ -1,6 +1,6 @@
 """Cross-process advisory locking for the small per-engagement JSON state
-files (budget.json, work-registry.json, findings-seen.json) that
-budget_guard.py/work_registry.py/dedupe_check.py each read-modify-write on
+files (work-registry.json, findings-seen.json) that
+work_registry.py/dedupe_check.py each read-modify-write on
 every Tier-2 tool call.
 
 Without this, two concurrent MCP server processes touching the same file

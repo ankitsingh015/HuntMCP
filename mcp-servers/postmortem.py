@@ -14,7 +14,7 @@ create_finding/update_finding_status/score_finding_confidence/
 group_root_cause/cem_define/cem_record_trial/cem_record_verdict/
 cem_mark_incomplete), never calls dedupe_check's check_and_record (which
 writes findings-seen.json), never imports tool_resolver/job_runtime/
-scope_guard/budget_guard, and issues zero subprocess/network calls --
+scope_guard, and issues zero subprocess/network calls --
 test_postmortem.py::test_run_postmortem_never_mutates_the_case_store
 proves this at runtime (case_store.case_export() is byte-for-byte
 unchanged before/after a run_postmortem() call, not just "we didn't call

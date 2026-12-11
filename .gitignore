@@ -68,8 +68,8 @@ RESEARCH-TODO.md
 engagement.yaml
 AGENT-BRIEF.md
 
-# Budget circuit-breaker state — per-engagement Tier-2 tool-call counter,
-# reset alongside engagement.yaml at the start of each new engagement.
+# Legacy budget circuit-breaker state (budget_guard.py was removed in #180);
+# still ignored so an old engagement's leftover file is never committed.
 budget.json
 
 # CEM Phase-1 verifier output (scripts/verify-phase1.sh, task P1) — a
@@ -119,8 +119,8 @@ work-registry.json
 data/reports/
 
 # P3-FANOUT per-tool backoff state (mcp-servers/fanout.py) — per-engagement,
-# resolved via engagement_paths.resolve() same as work-registry.json/
-# budget.json above; this bare-filename entry covers the no-active-
+# resolved via engagement_paths.resolve() same as work-registry.json
+# above; this bare-filename entry covers the no-active-
 # engagement fallback case the same way those two already do (nested
 # copies under data/engagements/<slug>/ are already covered by that
 # directory's own ignore rule below).

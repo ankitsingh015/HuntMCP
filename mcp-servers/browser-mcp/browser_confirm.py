@@ -27,15 +27,14 @@ This is Tier-2 (target-touching, actually loads and executes a live
 target's JS) -- callers MUST run scripts/check-scope.sh <host> first,
 exactly like every other Tier-2 tool in this repo. Not enforced inside
 this module itself (consistent with how other MCP servers work -- the
-calling agent enforces scope, tool_resolver.run_tool()'s subprocess
-callers enforce budget); budget AND audit are both enforced here
-directly since these calls don't go through run_tool()'s subprocess
-chokepoint at all.
+calling agent enforces scope); the audit log is written here directly
+since these calls don't go through run_tool()'s subprocess chokepoint
+at all.
 
 Audit logging was a real gap here until 2026-08-30: playwright-mcp's
 challenge_solver.py (built after this file, same direct-Playwright shape)
-called both budget_guard.enforce() and audit_log.log_call(), while this
-file only ever picked up the budget half -- every browser-mcp call was
+called audit_log.log_call(), while this file did not -- every
+browser-mcp call was
 invisible to the audit trail a real engagement gets reviewed against
 afterward. Fixed by mirroring challenge_solver.py's pattern exactly
 (time.monotonic() around the Playwright block, log_call() with the
@@ -72,7 +71,6 @@ from audit_log import log_call as _log_call
 from browser_launch import DEFAULT_TIMEOUT_MS
 from browser_launch import launch_kwargs as _launch_kwargs
 from browser_launch import parse_cookie_header as _parse_cookie_header
-from budget_guard import enforce as _enforce_budget
 
 # #164: sidecar key in a session_file holding sessionStorage per origin
 # ({origin: {key: value}}); Playwright's storage_state has no sessionStorage.
@@ -342,7 +340,6 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
     cookie_header/bearer_token/local_storage/session_file (see _new_page()) seed an authenticated
     session before navigating, for confirming XSS in a logged-in-only
     view."""
-    _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
@@ -413,7 +410,6 @@ async def render_dom(url: str, wait_selector: str | None = None,
     session before navigating -- also what makes a role-diff IDOR check
     possible: render_dom the same url once per role's cookie_header and
     compare the two results yourself."""
-    _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
@@ -490,7 +486,6 @@ async def extract_page_content(url: str, wait_selector: str | None = None,
     clearance first (Tier-2), same as every other tool in this module.
     cookie_header/bearer_token/local_storage/session_file (see _new_page()) seed an authenticated
     session before navigating, for reading a logged-in-only page/listing."""
-    _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
@@ -545,7 +540,6 @@ async def fill_and_submit(url: str, field_values: dict[str, str], submit_selecto
     before reading the page.
     cookie_header/bearer_token/local_storage/session_file (see _new_page()) seed an authenticated
     session before navigating, for a form that only appears once logged in."""
-    _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
@@ -693,7 +687,6 @@ async def start_manual_intervention(url: str, session_file: str,
     for the full session_file mechanism; this pair is the one exception to
     its "every function below saves in its own finally block" claim --
     saving is deliberately deferred to finish_manual_intervention here)."""
-    _enforce_budget("browser-mcp")
     if session_file in _live_interventions:
         return {
             "error": (
@@ -832,7 +825,6 @@ async def screenshot_base64(url: str, wait_ms: int = 1000,
     cookie_header/bearer_token/local_storage/session_file (see _new_page()) seed an
     authenticated session before navigating, for
     a screenshot of a logged-in-only view."""
-    _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 
@@ -902,7 +894,6 @@ async def screenshot_to_file(url: str, wait_ms: int = 1000,
                              out_dir: str | None = None) -> dict:
     """Navigate and save a capped JPEG screenshot; returns
     {path, width, height, status, final_url, error}."""
-    _enforce_budget("browser-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 

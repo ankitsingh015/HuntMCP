@@ -318,7 +318,6 @@ def _run_capture(tmp_path, monkeypatch, port):
     monkeypatch.setenv("HUNTMCP_TEST_IDENTITIES", str(roster))
     eng = _eng(["app.localhost", "api.localhost"], ["other.localhost"])
     monkeypatch.setattr(sc, "_load_engagement", lambda: eng)
-    monkeypatch.setattr(sc, "enforce", lambda *a, **k: {"ok": True})
 
     async def launch_headless(profile_dir, timeout_ms=15000):
         from playwright.async_api import async_playwright

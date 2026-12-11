@@ -14,8 +14,8 @@
 # first and reverted after a code review surfaced real problems with that:
 #   - Obscura IS its own MCP server process (a compiled binary, not a
 #     mcp-servers/*/server.py wrapper), so its tool calls never pass through
-#     tool_resolver.py's run_tool() -- meaning budget_guard's Tier-2 circuit
-#     breaker and audit_log's per-call trail never fire for it, unlike every
+#     tool_resolver.py's run_tool() -- meaning audit_log's per-call trail
+#     never fires for it, unlike every
 #     other tool-backed MCP server in this repo. That's a real, structural
 #     gap (shared with Burp's bridge, for the same reason), not something a
 #     tracked-vs-personal registration choice fixes on its own -- but making

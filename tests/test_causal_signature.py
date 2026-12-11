@@ -278,7 +278,7 @@ def test_module_has_no_write_or_tool_calls():
         "create_finding", "add_evidence", "cem_define", "cem_record_trial",
         "cem_record_verdict", "update_finding", "log_hypothesis", "update_hypothesis",
         "log_experiment", "tool_resolver", "job_runtime", "scope_guard",
-        "budget_guard", "subprocess", "requests", "urllib", "socket",
+        "subprocess", "requests", "urllib", "socket",
     ]
     hits = [tok for tok in forbidden if tok in stripped]
     assert hits == [], f"module must stay read-only/offline, found: {hits}"

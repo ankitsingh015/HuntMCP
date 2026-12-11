@@ -28,7 +28,7 @@ ordinary maintenance impractical without meaningfully raising the bar
 against an autonomous/silent tamper attempt, which still needs a live human
 typing the confirm phrase at least once per ~30-minute window.
 
-NOT engagement-scoped (unlike budget.json/os-shell-confirm.json, which
+NOT engagement-scoped (unlike os-shell-confirm.json, which
 correctly live under data/engagements/<active-slug>/ via
 engagement_paths.resolve()): hook tamper-resistance is a repo/toolchain
 concern, not per-target hunt state. Routing it through engagement_paths

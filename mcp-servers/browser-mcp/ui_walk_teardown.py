@@ -165,7 +165,7 @@ class TeardownWalker(ui_walk_pass2.CanaryWalker):
     async def _replay(self, url: str, cookie_header: str | None):
         if not self.scope(url):
             return None
-        await self._budget()
+        await self._pace()
         try:
             headers = {"Cookie": cookie_header} if cookie_header is not None else None
             resp = await self.context.request.get(url, headers=headers, max_redirects=0, timeout=10000)
@@ -187,7 +187,7 @@ class TeardownWalker(ui_walk_pass2.CanaryWalker):
                 return False
             self._allowed_get = ui_walk._defrag(href)
             try:
-                await self._budget()
+                await self._pace()
                 await self.page.goto(href, wait_until="domcontentloaded")
                 await self._settle(self.page)
             finally:

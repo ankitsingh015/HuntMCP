@@ -83,7 +83,9 @@ stage "cem_unit_tests"              "G2"  pytest_min 200 tests/test_cem_engine.p
 stage "cem_integration"             "G3"  pytest_min 8   tests/test_cem_benchmark.py -k "not k1 and not k2"
 stage "cem_causal_benchmark"        "G4"  pytest_min 12  tests/test_cem_benchmark.py -k "k1"
 stage "false_causal_conclusion_rate" "G5" pytest_min 2   "tests/test_cem_benchmark.py::test_k2_false_causal_conclusion_rate_is_zero" "tests/test_cem_benchmark.py::test_k2_fccr_gate_detects_a_false_necessary"
-stage "scope_rate_budget_audit"     "G6"  pytest_min 150 tests/test_cem_scope_gate.py tests/test_cem_budget_f2.py tests/test_cem_safety.py tests/test_cem_f3_perturbation_scope.py tests/test_cem_f3b_nonidempotent.py tests/test_cem_g1_integration.py tests/test_cem_o1_ssrf.py
+# G6: the budget part of this stage (tests/test_cem_budget_f2.py) was removed with
+# budget_guard in #180; the stage name is kept so recorded verifier runs stay comparable.
+stage "scope_rate_budget_audit"     "G6"  pytest_min 150 tests/test_cem_scope_gate.py tests/test_cem_safety.py tests/test_cem_f3_perturbation_scope.py tests/test_cem_f3b_nonidempotent.py tests/test_cem_g1_integration.py tests/test_cem_o1_ssrf.py
 stage "benchmark_harness_isolation" "G9"  pytest_min 20  $HARNESS
 stage "integrity_end"               "G9"  $PY -c "$INTEG"
 

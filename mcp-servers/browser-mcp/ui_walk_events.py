@@ -1135,9 +1135,9 @@ class Recorder:
         want = self._query_navs.get(tok) if isinstance(tok, str) else None
         return bool(want) and is_main_nav and urldefrag(url)[0] == want
 
-    async def plant_query(self, page, url: str, rec: dict, src: dict, *, budget=None) -> None:
+    async def plant_query(self, page, url: str, rec: dict, src: dict, *, pace=None) -> None:
         """Spec 3a: for each of the page's first QUERY_PARAMS_PER_PAGE query
-        params, ONE budget-charged navigation with that param's value replaced
+        params, ONE paced navigation with that param's value replaced
         by a DOM canary payload (source "query:<param>"). Sinks are seen by the
         same hooks as every other source."""
         src["query_planted"] = 0
@@ -1171,8 +1171,8 @@ class Recorder:
                 break
             self._query_navs[tok] = target
             self._query_plants += 1
-            if budget is not None:
-                await budget()
+            if pace is not None:
+                await pace()
             try:
                 await page.goto(target, wait_until="domcontentloaded")
                 if not self._scope(page.url):
@@ -1249,20 +1249,20 @@ class Recorder:
             pass
         await asyncio.sleep(PLANT_WAIT_S)
 
-    async def plant_sources(self, page, url: str, rec: dict, *, budget=None) -> dict:
+    async def plant_sources(self, page, url: str, rec: dict, *, pace=None) -> dict:
         """Plant DOM canaries in sources that never reach the server: window.name
-        (then ONE budget-charged GET reload of the same URL, only when the page
+        (then ONE paced GET reload of the same URL, only when the page
         read window.name) and the URL #hash (in-page, fragment only: no request).
-        `budget` is the walker's per-page-load guard; its exception propagates."""
+        `pace` is the walker's per-page-load guard; its exception propagates."""
         src = {"hash": "skipped", "window.name": "skipped", "query": "skipped"}
         rec["dom_sources"] = src
-        await self._plant_zero_traffic(page, url, rec, src, budget)
+        await self._plant_zero_traffic(page, url, rec, src, pace)
         # spec 3a: the ?query source LAST, so the zero-traffic sources ran on the original URL
         if src.get("hash") not in ("not-on-page", "left-scope", "unavailable") and self._scope(page.url):
-            await self.plant_query(page, url, rec, src, budget=budget)
+            await self.plant_query(page, url, rec, src, pace=pace)
         return src
 
-    async def _plant_zero_traffic(self, page, url: str, rec: dict, src: dict, budget) -> dict:
+    async def _plant_zero_traffic(self, page, url: str, rec: dict, src: dict, pace) -> dict:
         try:
             if not self._scope(page.url) or urldefrag(page.url)[0] != urldefrag(url)[0]:
                 src.update({"hash": "not-on-page", "window.name": "not-on-page"})
@@ -1282,8 +1282,8 @@ class Recorder:
                 src["window.name"] = "failed"
             else:
                 try:
-                    if budget is not None:
-                        await budget()
+                    if pace is not None:
+                        await pace()
                     try:
                         await page.reload(wait_until="domcontentloaded")
                         if not self._scope(page.url):

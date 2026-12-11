@@ -135,7 +135,7 @@ def test_module_never_mutates_scope_budget_or_verdict_state():
     src = "\n".join(line.split("#", 1)[0] for line in src.splitlines())
 
     forbidden = [
-        "scope_guard", "budget_guard", "case_store", "engagement_paths",
+        "scope_guard", "case_store", "engagement_paths",
         "tool_resolver", "job_runtime", "subprocess", "Popen", "update_finding_status(",
     ]
     for name in forbidden:

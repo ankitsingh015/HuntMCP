@@ -106,7 +106,7 @@ def test_main_blocks_edit_of_mcp_json(monkeypatch):
 
 def test_main_blocks_edit_of_a_dependency_module(monkeypatch):
     for rel in (
-        "mcp-servers/scope_guard.py", "mcp-servers/budget_guard.py",
+        "mcp-servers/scope_guard.py",
         "mcp-servers/audit_log.py", "mcp-servers/rce_confirm.py",
         "mcp-servers/sandbox_runner.py", "mcp-servers/dotenv_loader.py",
         "mcp-servers/hook_confirm.py",

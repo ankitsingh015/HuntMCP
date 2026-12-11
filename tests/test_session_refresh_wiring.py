@@ -69,7 +69,6 @@ def test_refresh_hook_never_raises(monkeypatch):
 
 @requires_browser
 def test_ui_walk_auth_lost_calls_refresh_then_continues(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     sess = tmp_path / "xyz.json"
     sess.write_text(json.dumps({"cookies": [{"name": "sid", "value": "expired", "domain": "127.0.0.1",

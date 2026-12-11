@@ -13,7 +13,7 @@ finer-grained "have I already run this exact experiment" or "does this
 finding actually have proof" questions this module answers.
 
 One SQLite file per engagement (`case.db`), resolved via
-engagement_paths.resolve() exactly like budget.json/work-registry.json/
+engagement_paths.resolve() exactly like work-registry.json/
 findings-seen.json -- so a target switch via
 `scripts/switch-engagement.sh set <target>` isolates case state the same
 way it already isolates everything else, with no new isolation logic
@@ -1095,10 +1095,10 @@ def count_cem_trials(finding_id: int, db_path: str | None = None) -> int | None:
 
 def cem_mark_incomplete(finding_id: int, db_path: str | None = None) -> dict:
     """F2: flag a finding's CEM run as truncated (`cem_meta.incomplete = 1`) when a
-    sender stopped early on a budget denial. Idempotent; no-op if cem_define was
+    sender stopped early on a scope/method refusal. Idempotent; no-op if cem_define was
     never called for this finding. This records that the run was cut short so the
     bundle is honestly labelled -- it is NOT partial trial/verdict persistence
-    (those are still never written on a budget denial)."""
+    (those are still never written on such a refusal)."""
     conn = _get_conn(db_path)
     try:
         cur = conn.execute(

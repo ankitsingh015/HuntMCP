@@ -33,7 +33,7 @@ can enforce in code -- see huntbrain.md's own guidance on passing a
 credential by reference (an env var name, a session_file path) rather
 than inline.
 
-State is per-engagement, reset alongside engagement.yaml/budget.json.
+State is per-engagement, reset alongside engagement.yaml.
 """
 
 from __future__ import annotations

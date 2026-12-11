@@ -167,7 +167,7 @@ def test_negative_knowledge_module_never_blocks_or_skips_anything():
         "create_finding(", "update_finding_status(", "score_finding_confidence(",
         "group_root_cause(", "cem_define(", "cem_record_trial(", "cem_record_verdict(",
         "cem_mark_incomplete(", "tool_resolver", "job_runtime", "subprocess", "Popen",
-        "scope_guard", "budget_guard", "raise PermissionError", "sys.exit(",
+        "scope_guard", "raise PermissionError", "sys.exit(",
     ]
     for name in forbidden:
         assert name not in src, f"negative_knowledge.py must not reference {name!r}"

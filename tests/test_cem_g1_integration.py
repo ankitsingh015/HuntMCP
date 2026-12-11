@@ -1,12 +1,13 @@
 """G1 — system-level adversarial integration review of the complete CEM Phase-1
-control stack (E3 -> UD-4 -> F1 -> F2 -> run_intervention -> fetch).
+control stack (E3 -> UD-4 -> F1 -> run_intervention -> fetch; the F2 tool-call
+budget was removed in #180).
 
 These tests attack the COMPOSITION: cross-control ordering, first-authoritative-
 denial + no-later-side-effect, evidence integrity under truncation, alternate
 paths to fetch_fn, and concurrency. Everything drives the REAL case-mcp tools /
 run_intervention with a recording fetch spy; assertions are on actual fetch
-URLs/methods/counts, persisted trials/verdicts, cem_meta.incomplete, the audit
-block, and the budget counters -- not implementation details.
+URLs/methods/counts, persisted trials/verdicts, cem_meta.incomplete and the
+audit block -- not implementation details.
 """
 import importlib.util
 import json
@@ -44,7 +45,6 @@ def _isolate(monkeypatch, tmp_path):
 @pytest.fixture
 def cem(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 
@@ -101,11 +101,6 @@ def _state(fid):
     return srv.case_store.cem_load_state(fid)
 
 
-def _budget(tmp_path):
-    p = tmp_path / "budget.json"
-    return json.load(open(p)) if p.exists() else {}
-
-
 def _no_side_effects(fid, spy, tmp_path, *, allow_fetch_hosts=()):
     """A denial produced NOTHING dangerous or misleading downstream."""
     st = _state(fid)
@@ -123,7 +118,7 @@ def _no_side_effects(fid, spy, tmp_path, *, allow_fetch_hosts=()):
 # ======================================================================
 
 def test_G_scenario1_false_positive_beats_everything(cem, tmp_path, monkeypatch):
-    # FALSE_POSITIVE + OOS + POST + budget available -> E3 denies first, nothing else runs
+    # FALSE_POSITIVE + OOS + POST -> E3 denies first, nothing else runs
     _engagement(tmp_path, monkeypatch)
     fid, cid = _define(host=OOS, method="POST", approval=_APPROVAL, status="FALSE_POSITIVE")
     spy = _Spy()
@@ -133,11 +128,10 @@ def test_G_scenario1_false_positive_beats_everything(cem, tmp_path, monkeypatch)
     assert "refused" not in out and "scope" not in out["error"].lower()
     assert spy.calls == []
     _no_side_effects(fid, spy, tmp_path)
-    assert _budget(tmp_path).get("by_cem_finding", {}) == {}   # no budget touched
 
 
-def test_G_scenario2_confirmed_oos_post_budget_avail_scope_denies(cem, tmp_path, monkeypatch):
-    # CONFIRMED + valid sig + OOS + POST + valid approval + budget -> UD-4 passes, F1 denies
+def test_G_scenario2_confirmed_oos_post_scope_denies(cem, tmp_path, monkeypatch):
+    # CONFIRMED + valid sig + OOS + POST + valid approval -> UD-4 passes, F1 denies
     _engagement(tmp_path, monkeypatch)
     fid, cid = _define(host=OOS, method="POST", approval=_APPROVAL)
     spy = _Spy()
@@ -146,7 +140,6 @@ def test_G_scenario2_confirmed_oos_post_budget_avail_scope_denies(cem, tmp_path,
     assert "scope" in out["error"].lower() and "refused" not in out   # F1, not UD-4
     assert spy.calls == []
     _no_side_effects(fid, spy, tmp_path)
-    assert _budget(tmp_path).get("by_cem_finding", {}) == {}
 
 
 def test_G_scenario3_confirmed_inscope_post_no_approval_ud4_denies(cem, tmp_path, monkeypatch):
@@ -158,21 +151,6 @@ def test_G_scenario3_confirmed_inscope_post_no_approval_ud4_denies(cem, tmp_path
     assert out["refused"] == "nonidempotent_perturbation"      # UD-4
     assert spy.calls == []
     _no_side_effects(fid, spy, tmp_path)
-    assert _budget(tmp_path).get("by_cem_finding", {}) == {}   # UD-4 fail-fast is before budget
-
-
-def test_G_scenario4_all_pass_but_budget_exhausted(cem, tmp_path, monkeypatch):
-    _engagement(tmp_path, monkeypatch)
-    fid, cid = _define(host=IN, method="POST", approval=_APPROVAL)
-    monkeypatch.setattr(srv, "_enforce_cem_finding",
-                        lambda _f: (_ for _ in ()).throw(srv.BudgetExceeded("per-finding ceiling")))
-    spy = _Spy()
-    monkeypatch.setattr(srv.http_probe, "fetch", spy)
-    out = json.loads(srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid, k=3))
-    assert "budget" in out["error"].lower() and out["incomplete"] is True
-    assert spy.calls == []                                     # budget check precedes fetch
-    _no_side_effects(fid, spy, tmp_path)
-    assert bool(_state(fid)["meta"]["incomplete"]) is True     # honestly marked incomplete
 
 
 def test_G_scenario5_invalid_signature_beats_scope_and_ud4(cem, tmp_path, monkeypatch):
@@ -209,29 +187,29 @@ def test_G_scenario6_valid_everything_get_runs_and_records(cem, tmp_path, monkey
     assert logged == [None]                                    # one audit line, no block
 
 
-# ---- pairwise: E3 x F2 (no budget spent before an E3 rejection) ----
+# ---- E3: a demoted finding sends nothing from either sender ----
 
-def test_G_E3xF2_demoted_finding_spends_no_budget(cem, tmp_path, monkeypatch):
+def test_G_E3_demoted_finding_sends_nothing(cem, tmp_path, monkeypatch):
     _engagement(tmp_path, monkeypatch)
     fid, cid = _define(status="FALSE_POSITIVE")
-    monkeypatch.setattr(srv.http_probe, "fetch", _Spy())
+    spy = _Spy()
+    monkeypatch.setattr(srv.http_probe, "fetch", spy)
     srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid, k=3)
     srv.determinism_gate(fid, f"https://{IN}/doc/1", k=3)
-    assert _budget(tmp_path).get("calls", 0) == 0
-    assert _budget(tmp_path).get("by_cem_finding", {}) == {}
+    assert spy.calls == []
 
 
-# ---- pairwise: F1 x F2 (OOS must not consume budget; retry after denial) ----
+# ---- F1: OOS sends nothing, even on retry after denial ----
 
-def test_G_F1xF2_oos_never_consumes_budget_even_on_retry(cem, tmp_path, monkeypatch):
+def test_G_F1_oos_sends_nothing_even_on_retry(cem, tmp_path, monkeypatch):
     _engagement(tmp_path, monkeypatch)
     fid, cid = _define(host=OOS)
-    monkeypatch.setattr(srv.http_probe, "fetch", _Spy())
+    spy = _Spy()
+    monkeypatch.setattr(srv.http_probe, "fetch", spy)
     for _ in range(5):
         out = json.loads(srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid, k=3))
         assert "scope" in out["error"].lower()
-    assert _budget(tmp_path).get("calls", 0) == 0
-    assert _budget(tmp_path).get("by_cem_finding", {}) == {}
+    assert spy.calls == []
 
 
 # ======================================================================
@@ -283,9 +261,11 @@ def test_G_evidence_bundle_is_honest_about_a_denied_condition(cem, tmp_path, mon
     # condition A: a real run -> `necessary`
     monkeypatch.setattr(srv.http_probe, "fetch", _Spy(statuses=[200, 200, 200, 403, 403, 403]))
     srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid_a, k=3)
-    # condition B: budget-denied mid-run -> nothing persisted, cem_meta.incomplete=1
-    monkeypatch.setattr(srv, "_enforce_cem_finding",
-                        lambda _f: (_ for _ in ()).throw(srv.BudgetExceeded("ceiling")))
+    # condition B: method-refused mid-run (perturbed arm) -> nothing persisted,
+    # cem_meta.incomplete=1
+    monkeypatch.setattr(srv, "_perturbation_for",
+                        lambda c: (lambda req: {**req, "method": "DELETE"}))
+    monkeypatch.setattr(srv.http_probe, "fetch", _Spy())
     srv.run_counterfactual(fid, f"https://{IN}/doc/1", cid_b, k=3)
 
     bundle = json.loads(srv.evidence_bundle(fid))
@@ -308,18 +288,22 @@ def test_G_evidence_determinism_gate_oos_base_is_a_bare_failfast_error(cem, tmp_
     assert spy.calls == [] and _state(fid)["trials"] == []
 
 
-def test_G_evidence_determinism_gate_budget_denial_does_not_leave_a_stale_status(cem, tmp_path, monkeypatch):
-    """A budget-denied determinism_gate must NOT report determinism_status
-    "NONDETERMINISTIC" (a computed-from-zero-trials artifact a consumer could
-    read on its own) -- it reports "INCOMPLETE" alongside error+incomplete."""
+def test_G_evidence_determinism_gate_per_trial_denial_does_not_leave_a_stale_status(cem, tmp_path, monkeypatch):
+    """A determinism_gate stopped by its per-trial scope check must NOT report
+    determinism_status "NONDETERMINISTIC" (a computed-from-zero-trials artifact a
+    consumer could read on its own) -- it reports "INCOMPLETE" alongside
+    error+incomplete."""
     _engagement(tmp_path, monkeypatch)
     fid, _ = _define(host=IN, method="GET")
-    monkeypatch.setattr(srv, "_enforce_cem_finding",
-                        lambda _f: (_ for _ in ()).throw(srv.BudgetExceeded("ceiling")))
+
+    def _deny(_url):
+        raise srv.ScopeDenied("BLOCKED by scope gate: per-trial denial (test)")
+
+    monkeypatch.setattr(srv, "_make_scope_cb", lambda _eng: _deny)
     spy = _Spy()
     monkeypatch.setattr(srv.http_probe, "fetch", spy)
     out = json.loads(srv.determinism_gate(fid, f"https://{IN}/doc/1", k=3))
-    assert out["incomplete"] is True and "budget" in out["error"].lower()
+    assert out["incomplete"] is True and "scope" in out["error"].lower()
     assert out["determinism_status"] == "INCOMPLETE"           # not "NONDETERMINISTIC"
     assert out["hits"] == [] and spy.calls == []
     assert _state(fid)["trials"] == []
@@ -393,7 +377,6 @@ def test_G_retry_after_method_refusal_stays_refused_and_leaks_nothing(cem, tmp_p
         assert out2["refused"] == "nonidempotent_perturbation"
     assert spy.calls == []
     _no_side_effects(fid, spy, tmp_path)
-    assert _budget(tmp_path).get("by_cem_finding", {}) == {}   # fail-fast: budget untouched
 
 
 # ======================================================================
@@ -404,7 +387,10 @@ def test_G_concurrent_run_counterfactual_same_finding_no_corruption_no_false_ver
     _engagement(tmp_path, monkeypatch)
     fid, cid = _define(host=IN, method="GET")
 
+    sent = []
+
     def _fetch(url, method="GET", *a, **k):
+        sent.append(url)
         return FetchResult(status=200, body="", error=None)   # all HIT both arms
     monkeypatch.setattr(srv.http_probe, "fetch", _fetch)
 
@@ -421,8 +407,8 @@ def test_G_concurrent_run_counterfactual_same_finding_no_corruption_no_false_ver
     st = _state(fid)
     # trials/verdicts are additive & consistent: 6 trials + 1 verdict per run
     assert len(st["trials"]) == 6 * 6 and len(st["verdicts"]) == 6
-    # per-finding budget counted every real request exactly once
-    assert _budget(tmp_path)["by_cem_finding"][str(fid)] == 6 * 6
+    # every real request went out exactly once
+    assert len(sent) == 6 * 6
 
 
 # ======================================================================

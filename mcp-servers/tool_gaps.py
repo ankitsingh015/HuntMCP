@@ -23,7 +23,7 @@ pressure. list_gaps()'s grouping by technique is the actual signal worth
 watching: a gap noted once might be a one-off; the same technique
 recurring across engagements is real evidence a tool is worth building --
 which is also why this file is deliberately GLOBAL (data/tool-gaps.jsonl),
-not per-target like engagement.yaml/budget.json. Siloing gaps inside each
+not per-target like engagement.yaml. Siloing gaps inside each
 target's own data/engagements/<slug>/ directory (mcp-servers/
 engagement_paths.py's pattern for state that must never mix across
 targets) would defeat the actual point here: recurrence is only visible

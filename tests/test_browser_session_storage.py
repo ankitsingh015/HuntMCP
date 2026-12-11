@@ -28,11 +28,6 @@ def app():
     a.close()
 
 
-@pytest.fixture(autouse=True)
-def _no_budget(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
-
-
 def _render(url, **kw):
     return asyncio.run(browser_confirm.render_dom(url, wait_selector="#spa *", **kw))
 

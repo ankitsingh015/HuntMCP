@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "ui_walk_target"))
 
 import browser_confirm
 import ui_walk
-from budget_guard import BudgetExceeded
 from mock_idp import MockIdP, image_present
 from ui_walk_app import requires_browser, serve
 
@@ -42,7 +41,6 @@ class _Env:
         try:
             self.mp = pytest.MonkeyPatch()
             self._stack.callback(self.mp.undo)
-            self.mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
             self.mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
             self.idp_login = MockIdP(interactive=True)
             self._stack.callback(self.idp_login.close)
@@ -193,37 +191,6 @@ def test_no_secret_in_inventories(vuln, patched, oos):
         for s in set(env.app.issued_secrets):
             if s:
                 assert s not in dump
-
-
-@requires_browser
-def test_budget_exhausted_mid_repeat(tmp_path_factory, monkeypatch):
-    env = _Env(tmp_path_factory, True)
-    state = {"in_repeat": False}
-    orig = ui_walk._Walker._run_sso_repeats
-
-    async def flagged(self):
-        state["in_repeat"] = True
-        try:
-            return await orig(self)
-        finally:
-            state["in_repeat"] = False
-
-    def budget(*_a, **_k):
-        if state["in_repeat"]:
-            raise BudgetExceeded("test budget exhausted")
-        return {}
-
-    monkeypatch.setattr(ui_walk._Walker, "_run_sso_repeats", flagged)
-    env.mp.setattr(browser_confirm, "_enforce_budget", budget)
-    try:
-        inv = env.walk(_scope_both, max_pages=8)
-    finally:
-        env.close()
-    assert inv["status"] == "budget_exhausted", inv["error"]
-    dump = json.dumps(inv)
-    for s in set(env.app.issued_secrets):
-        if s:
-            assert s not in dump
 
 
 def test_canary_mode_runs_no_repeat_or_discovery():

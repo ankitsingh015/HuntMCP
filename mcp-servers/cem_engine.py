@@ -58,6 +58,7 @@ PHASE1-PLAN.md sec 11 ("Multiple minimal sets") literally:
     every recovered minimal set"; Rule 2 -- "a pair whose joint removal flips the
     oracle while neither single removal does".
   - "Bounded by budget_guard; report sets_found=k, trials_used=n, bounded=True/False"
+    (the plan's wording; budget_guard itself was removed in #180)
     -- implemented as an injected `max_trials` cap (never a real budget_guard import;
     C6 stays pure, no network, no DB, mirroring D2's stated "budget via injected
     callback, MCP-free" design), with the 3 named fields reported verbatim.
@@ -91,7 +92,7 @@ classify()'s return value (interacting is a separate flag/result, exactly how
 classify_race's `probabilistic` is a separate function/result, not a widened
 classify() signature); any claim that an "interacting"-flagged condition is
 necessary (interacting and necessary are orthogonal -- C6 never calls classify() or
-classify_race() at all); real network/DB/budget_guard/MCP access.
+classify_race() at all); real network/DB/MCP access.
 
 C6 addendum -- mutual AND-necessity detection (retrospective audit fix, human-
 approved 2026-09-05, Option 2 of 3 presented): the audit found that Rule 1/Rule 2
@@ -245,8 +246,8 @@ Task D2: run_intervention -- the intervention executor loop (PHASE1-PLAN.md
 "Intervention executor design"). One call runs ONE arm k times: `perturbation=None`
 is the baseline / determinism arm, `perturbation=<Callable[[dict], dict]>` is the
 perturbed arm. Per trial: optional inter-trial `sleep_fn(spacing_ms/1000)`, one
-`budget_cb()` (injected -- the server wires `budget_guard.enforce`; a raise
-propagates and stops sending), `Controls.pin(base_request, i)`, the single
+`budget_cb()` (an injected per-request hook; a raise propagates and stops
+sending -- case-mcp passes a no-op since #180 removed the tool-call budget), `Controls.pin(base_request, i)`, the single
 perturbation composed on top (once), `fetch_fn(...)` (injected, `http_probe.fetch`
 signature -- C2 precedent), `evaluate_signature`. Returns `list[Trial]`; the
 E-layer content-addresses each trial's request/response into evidence and
@@ -254,8 +255,8 @@ persists arm/k_index/http_status/oracle_hit. `perturbation` and `sleep_fn` as
 injected callables were human-approved 2026-09-07 via AskUserQuestion.
 
 Deliberately NOT here: `429`/throttle detection -> `inconclusive` (D3), the
-per-finding request ceiling + partial/`incomplete` bundle on budget exhaustion
-(F2 -- D2 just lets a `budget_cb` raise propagate), non-idempotent-perturbation
+partial/`incomplete` bundle on an early stop (the server's job -- D2 just lets a
+callback raise propagate), non-idempotent-perturbation
 refusal (F3), database writes, evidence hashing, model calls, "never
 auto-submitted" draft/review workflow (report-agent / a later phase).
 """
@@ -735,7 +736,7 @@ def find_alternate_condition_sets(
       whatever was found so far is still returned (never a crash, never a
       claim of exhaustiveness).
 
-    No fetch, no HTTP, no DB, no budget_guard/MCP access, no modification
+    No fetch, no HTTP, no DB, no MCP access, no modification
     of minimal_condition_sets/classify/classify_race/evaluate_signature/
     SuccessSignature (all reused unmodified), no 4th classify() verdict,
     no claim that an interacting condition is necessary."""
@@ -888,7 +889,7 @@ def find_and_necessity_groups(minimal_sets: list[frozenset[str]]) -> list[AndNec
     the input) are reported once, in first-seen order -- mirroring how
     find_alternate_condition_sets itself already dedupes `minimal_sets`.
 
-    No fetch, no HTTP, no DB, no budget_guard/MCP access, no modification of
+    No fetch, no HTTP, no DB, no MCP access, no modification of
     minimal_condition_sets/find_alternate_condition_sets/classify/
     classify_race/evaluate_signature/SuccessSignature (all reused unmodified
     or untouched)."""
@@ -1389,9 +1390,9 @@ def apply_control_gate(verdict: str, controls: Controls) -> str:
 # time" is the caller's contract). Pure loop: every side-effecting dependency
 # (fetch, sleep, budget, scope_check) is injected, so the module stays
 # MCP-free/network-free/testable and the server can pass the real
-# http_probe.fetch / time.sleep / budget_guard.enforce / a scope_guard-backed
-# check with zero adapter code. No 429 handling (D3), no partial/incomplete
-# bundle on budget exhaustion (F2 -- a budget_cb raise just propagates), no DB,
+# http_probe.fetch / time.sleep / a scope_guard-backed check with zero adapter
+# code. No 429 handling (D3), no partial/incomplete bundle on an early stop (a
+# callback raise just propagates), no DB,
 # no evidence hashing.
 #
 # F3 SECURITY INVARIANT -- the scope boundary protects the URL that is ACTUALLY

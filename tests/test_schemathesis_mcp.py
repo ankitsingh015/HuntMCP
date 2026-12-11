@@ -22,7 +22,6 @@ def in_scope_engagement(tmp_path, monkeypatch):
     eng = tmp_path / "engagement.yaml"
     eng.write_text("target: t.example\nin_scope:\n  - t.example\nout_of_scope: []\n")
     monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(eng))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     # Isolates run_schema_test's tempfile.mkdtemp(dir=_output_dir()) to a
     # pytest-managed tmp_path -- without this it falls back to the real
     # /tmp/huntmcp-schemathesis and leaves a real per-job directory behind

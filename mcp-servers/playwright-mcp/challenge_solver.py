@@ -20,13 +20,13 @@ complete, valid, reportable outcome, not a failure to keep grinding at.
 
 Tier-2 (target-touching) -- callers must run scripts/check-scope.sh <host>
 first, exactly like every other Tier-2 tool in this repo. Registered in
-scripts/hooks/scope_gate_hook.py's TIER2_MCP_SERVERS. Budget AND audit are
-both enforced directly here since this is a
+scripts/hooks/scope_gate_hook.py's TIER2_MCP_SERVERS. The audit log is
+written directly here since this is a
 direct Playwright call, not a subprocess through tool_resolver.run_tool()'s
 chokepoint -- audit matters especially here given the scope-ambiguity
 noted above. browser-mcp's browser_confirm.py (same direct-Playwright
-shape) originally only wired up budget and not audit; fixed there too as
-of 2026-08-30, see that module's own docstring.
+shape) originally did not write the audit log; fixed there too as of
+2026-08-30, see that module's own docstring.
 
 Uses Playwright's ASYNC API, not sync_playwright -- see browser_confirm.py's
 module docstring for why: FastMCP dispatches tool handlers on its own
@@ -45,7 +45,6 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from audit_log import log_call as _log_call
 from browser_launch import DEFAULT_TIMEOUT_MS, launch_kwargs
-from budget_guard import enforce as _enforce_budget
 
 # Signatures researched against each vendor's actual, documented challenge
 # behavior (Cloudflare's own developer docs; independent write-ups for the
@@ -129,7 +128,6 @@ async def solve_js_challenge(url: str, timeout_ms: int = DEFAULT_TIMEOUT_MS) -> 
     it was solved, and the resulting clearance cookie if one was issued,
     so the calling agent can inject it into a subsequent curl/tool_resolver
     request's Cookie header for further testing."""
-    _enforce_budget("playwright-mcp")
     start = time.monotonic()
     from playwright.async_api import async_playwright
 

@@ -49,7 +49,7 @@ sys.path.insert(0, 'mcp-servers/watch-mcp')
 import server
 
 # P2-SC: watch.db moved to a per-active-engagement path
-# (data/engagements/<slug>/watch.db), same as budget.json/work-registry.json
+# (data/engagements/<slug>/watch.db), same as work-registry.json
 # elsewhere in this repo -- server.DB_PATH is only the legacy/no-active-
 # target fallback now, not the live source of truth (see server.py's own
 # comment on it). This cron wrapper has no engagement of its own; it reads

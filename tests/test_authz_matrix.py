@@ -14,7 +14,6 @@ sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "authz_target"))
 
 import authz_diff  # noqa: E402
 from authz_app import ALICE, BOB, CAROL, ROOT as ADMIN, AuthzApp  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
 
 OWNER = {"Authorization": f"Bearer {ALICE}"}
 
@@ -109,18 +108,17 @@ def test_invalid_identity_sets_are_rejected_before_any_request(vulnerable_app, i
     assert vulnerable_app.request_log == []
 
 
-def test_scope_and_budget_apply_to_every_request_of_every_row(vulnerable_app):
+def test_scope_applies_to_every_request_of_every_row(vulnerable_app):
     seen = []
-    n = []
 
-    def budget():
-        n.append(1)
-        if len(n) > 10:
-            raise BudgetExceeded("cap")
+    def scope(url):
+        seen.append(url)
+        if len(seen) > 10:
+            raise authz_diff.RequestBlocked("scope: denied after ten")
 
     rows = authz_diff.run_matrix(_wf(vulnerable_app, "ledger_ref", "/authz/ledger/{carried}"), OWNER, IDS,
-                                 scope_check=seen.append, budget_cb=budget)
-    assert len(vulnerable_app.request_log) == 10 and len(seen) >= 10
+                                 scope_check=scope)
+    assert len(vulnerable_app.request_log) == 10 and len(seen) == 11
     assert any(r.verdict == "BLOCKED" for r in rows) and not any(
         r.verdict == "LEAKED" for r in rows if r.name == "root")
 

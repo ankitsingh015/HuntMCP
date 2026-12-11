@@ -205,7 +205,6 @@ def _setup_start(monkeypatch, tmp_path):
     monkeypatch.setenv("HUNTMCP_TEST_IDENTITIES", str(roster))
     eng = scope_guard.Engagement(target="target.com", in_scope=["*.target.com"])
     monkeypatch.setattr(session_capture, "_load_engagement", lambda: eng)
-    monkeypatch.setattr(session_capture, "enforce", lambda *a, **k: {"ok": True})
 
 
 def test_duplicate_start_capture_refuses(monkeypatch, tmp_path):

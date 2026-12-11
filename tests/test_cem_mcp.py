@@ -1,7 +1,7 @@
 """E1 smoke tests: the 6 CEM MCP tool wrappers in case-mcp/server.py are
 registered and delegate to cem_engine + case_store (PHASE1-EXECUTION-PLAN.md
 task E1; verify = "import + smoke test"). No real network -- http_probe.fetch is
-monkeypatched on the loaded server module. Budget/audit (E2), CONFIRMED/UD-3
+monkeypatched on the loaded server module. Audit (E2), CONFIRMED/UD-3
 guards (E3), scope gating (F1) and content-addressed evidence (G1) are later
 tasks and are NOT asserted here.
 """
@@ -41,16 +41,14 @@ _CONDS = [
 @pytest.fixture
 def cem_db(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    # E2 wired the senders to budget_guard.enforce / audit_log.log_call -- isolate
-    # those per-test too so the smoke tests don't bump the real Tier-2 budget or
-    # append to the real audit log.
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
+    # E2 wired the senders to audit_log.log_call -- isolate it per-test so the
+    # smoke tests don't append to the real audit log.
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     # F1/SEC-1: the senders now scope-check base_request["url"] (the URL
     # run_intervention actually fetches) against the active engagement via
     # scope_guard -- so the smoke tests need an engagement in whose scope the
     # test host (t.example) sits. Same class of per-test-isolation fix E2 made
-    # when it wired in budget/audit; the assertions below are unchanged.
+    # when it wired in audit; the assertions below are unchanged.
     eng = tmp_path / "engagement.yaml"
     eng.write_text("target: t.example\nin_scope:\n  - t.example\nout_of_scope: []\n")
     monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(eng))

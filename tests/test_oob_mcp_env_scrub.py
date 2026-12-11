@@ -50,7 +50,6 @@ def _make_fake_interactsh_client(tmp_path, env_dump_path):
 def test_generate_payload_url_subprocess_does_not_inherit_secret_env_vars(monkeypatch, tmp_path):
     import json
 
-    monkeypatch.setattr(oob_server, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(oob_server, "OOB_DIR", str(tmp_path / "oob-sessions"))
     monkeypatch.setattr(oob_server, "REGISTRY_PATH", str(tmp_path / "oob-sessions" / "registry.json"))
     monkeypatch.setenv("HUNTMCP_TEST_FAKE_SECRET", "super-secret-value")

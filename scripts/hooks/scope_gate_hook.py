@@ -65,8 +65,6 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcp-servers"))
 from audit_log import log_call as _log_call  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
-from budget_guard import enforce as _enforce_budget  # noqa: E402
 import hook_confirm  # noqa: E402
 import rce_confirm  # noqa: E402
 import engagement_paths  # noqa: E402
@@ -588,7 +586,7 @@ def _is_persistent_rce_command(command: str) -> bool:
 
 # S6 (hook tamper-resistance): the files that constitute the scope-gate
 # enforcement boundary itself -- scope_gate_hook.py, every module it
-# imports to do real enforcement (scope/budget/audit/RCE-confirm/sandbox/
+# imports to do real enforcement (scope/audit/RCE-confirm/sandbox/
 # secrets), the Claude Code hook registration (.claude/settings.json), the
 # MCP server registration (.mcp.json -- which servers load, a tamper
 # vector of its own), .claude/settings.local.json (gitignored but still
@@ -601,7 +599,6 @@ def _is_persistent_rce_command(command: str) -> bool:
 _PROTECTED_RELATIVE_PATHS = (
     "scripts/hooks/scope_gate_hook.py",
     "mcp-servers/scope_guard.py",
-    "mcp-servers/budget_guard.py",
     "mcp-servers/audit_log.py",
     "mcp-servers/rce_confirm.py",
     "mcp-servers/sandbox_runner.py",
@@ -2683,12 +2680,12 @@ def main() -> int:
     # curl/wget/curl-rl.sh have no dedicated MCP wrapper (see the module
     # docstring/TIER2_BASH_TOOLS comment above), so nothing else in this
     # codebase ever routes them through tool_resolver.run_tool() -- meaning
-    # nothing else ever calls budget_guard.enforce()/audit_log.log_call()
-    # for them either. Wire both in here, once scope has genuinely passed
-    # for a real in-scope host (not for the other TIER2_BASH_TOOLS members --
-    # those already get budgeted/audited exactly once via their own MCP
-    # server's run_tool() call, so doing it here too would double-count
-    # every raw-Bash nmap/nuclei/etc. invocation that's also MCP-wrapped).
+    # nothing else ever calls audit_log.log_call() for them either. Wire it
+    # in here, once scope has genuinely passed for a real in-scope host (not
+    # for the other TIER2_BASH_TOOLS members -- those already get audited
+    # exactly once via their own MCP server's run_tool() call, so doing it
+    # here too would double-log every raw-Bash nmap/nuclei/etc. invocation
+    # that's also MCP-wrapped).
     # This is a PreToolUse hook -- the command hasn't run yet, so there's no
     # real returncode/duration/WAF-block classification available the way
     # run_tool() has after the fact; logged as None/0.0/None. That still
@@ -2698,8 +2695,8 @@ def main() -> int:
     # Same wrapper/chain fix as _extract_hosts_from_bash() above, applied
     # here too -- this used the identical unwrapped _first_word() check, so
     # a wrapped call that now correctly reaches the scope check (fixed
-    # above) was still silently skipping budget enforcement AND the audit
-    # log entry even once allowed.
+    # above) was still silently skipping the audit log entry even once
+    # allowed.
     if tool_name == "Bash":
         try:
             words = shlex.split(command)
@@ -2711,11 +2708,6 @@ def main() -> int:
             (None, None),
         )
         if name is not None:
-            try:
-                _enforce_budget(name)
-            except BudgetExceeded as e:
-                print(f"BLOCKED by scope gate: Tier-2 budget exceeded ({e}).", file=sys.stderr)
-                return 2
             _log_call(name, words[match_idx + 1:], returncode=None, duration_ms=0.0, block=None)
 
     return 0

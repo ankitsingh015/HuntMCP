@@ -31,7 +31,6 @@ def _scope(u):
 class Env:
     def __init__(self, tmp_path_factory, vulnerable=True):
         self.mp = pytest.MonkeyPatch()
-        self.mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
         self.dir = tmp_path_factory.mktemp("uw3b")
         self.mp.setenv("HUNTMCP_UI_WALK_DIR", str(self.dir))
         self.app = serve(vulnerable=vulnerable)
@@ -194,7 +193,6 @@ def test_override_delete_and_swap_post_are_held_without_grant(vuln):
 
 
 def test_forbidden_headers_stripped_from_variant_on_the_wire(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     seen = {}
 
     class Resp:

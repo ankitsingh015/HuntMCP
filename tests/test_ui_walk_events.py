@@ -34,7 +34,6 @@ def _scope(u):
 @pytest.fixture(scope="module")
 def walked(tmp_path_factory):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     # isolation only: a DOM-sink hit must never write into the live engagement's canary registry
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
     app = serve()

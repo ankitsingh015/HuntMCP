@@ -940,7 +940,7 @@ def run_mutations(plan_id: str, session_file: str = "", variants: str = "auto",
     walker-owned objects (walker-created, or the identity's own account), only
     when a read-back GET exists -- each change is read back and RESTORED
     (a failed restore is reported first). The grant's real_submit_cap_per_walk
-    is cumulative over all runs. Stops on 429/WAF signals, auth loss, budget.
+    is cumulative over all runs. Stops on 429/WAF signals, auth loss, time.
     variants: "auto" (the plan) or comma-separated variant ids.
     extra_variants: your own additions, one op each:
     {"replay_id", "op": add_param|remove_param|duplicate_param|retype_param|set_param,
@@ -960,7 +960,7 @@ def run_mutations(plan_id: str, session_file: str = "", variants: str = "auto",
     3): CL.TE first (plain, then TE obfuscations), TE.CL only if every CL.TE
     probe was clearly negative. Needs the same human Pass-2 grant for the host;
     one fresh connection per probe, no cookies, `POST /` only, counted against
-    the walk's cap and the budget; a positive needs a replicate. Result:
+    the walk's cap; a positive needs a replicate. Result:
     smuggling-candidate (probe type + timings) -- a lead; capturing another
     user's request or poisoning a queue is manual and never done by this tool.
     upstream_proxy: Burp mirror, same rules as start_ui_walk. Results are

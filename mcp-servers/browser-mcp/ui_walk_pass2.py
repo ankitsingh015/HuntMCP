@@ -8,7 +8,7 @@ runs the full Pass-1 map (nothing sent), then -- with the browser still open:
    re-reveal each input group (modal/tab), type a unique canary into every
    text-like input (token registered per engagement), and really submit the
    form. ONLY those deliberate submits are sent (in-scope, non-payment,
-   capped by the grant's real_submit_cap_per_walk, budget per request); any
+   capped by the grant's real_submit_cap_per_walk); any
    other request -- and any stray click in this pass -- is still aborted.
 2. Re-walk every mapped page and look for every registered token: where it
    renders (raw markup vs escaped text) and whether it EXECUTED (a dialog or
@@ -31,14 +31,12 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.dirname(_HERE))
 
-import browser_confirm  # noqa: E402
 import ui_walk  # noqa: E402
 import ui_walk_events  # noqa: E402
 import ui_walk_events_logic as EL  # noqa: E402
 import ui_walk_grant  # noqa: E402
 import ui_walk_logic as L  # noqa: E402
 import ui_walk_store  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
 from endpoint_template import endpoint_template  # noqa: E402
 
 _SINK_JS = r"""
@@ -119,7 +117,6 @@ class CanaryWalker(ui_walk._Walker):
         # ownership-proven delete: only the very request the dry run captured).
         self.window = None
         self.submit_tokens: list[str] = []
-        self.budget_hit = False
         self.tokens: dict[str, dict] = {}
         self.created_ids: set[str] = set()
         self.dialog_msgs: list[str] = []
@@ -152,22 +149,15 @@ class CanaryWalker(ui_walk._Walker):
         return False
 
     def allow_send(self, method: str, url: str) -> bool:
-        if self.window is None or self.sent >= self.cap or self.budget_hit:
+        if self.window is None or self.sent >= self.cap:
             return False
         if not self._window_allows(method, url):
-            return False
-        try:
-            browser_confirm._enforce_budget("browser-mcp")
-        except BudgetExceeded:
-            self.budget_hit = True
             return False
         self.sent += 1
         return True
 
     def refine_block_reason(self, method, url, reason):
         if reason == "pass1-non-get" and self.window is not None:
-            if self.budget_hit:
-                return "budget"
             if self.sent >= self.cap:
                 return "cap-reached"
             if not ui_walk_grant.grant_allows(self.grant, urlsplit(url).hostname or ""):
@@ -255,7 +245,7 @@ class CanaryWalker(ui_walk._Walker):
         self._p2_rec = self.cur_page
         self.recorder.begin_page(self.cur_page)
         self.current_control = None
-        await self._budget()
+        await self._pace()
         try:
             await self.page.goto(url, wait_until="domcontentloaded")
         except Exception:  # noqa: BLE001 -- blocked/unreachable: leave a blank page, nothing to act on
@@ -281,8 +271,6 @@ class CanaryWalker(ui_walk._Walker):
             for prec in pages:
                 if any(_fillable(i) and self._granted(i["frame_origin"] + "/") for i in prec["inputs"]):
                     await self._submit_page(prec)
-                if self.budget_hit:
-                    raise ui_walk._Stop("budget_exhausted", "budget exhausted during canary submits")
             await self._detect_sinks(pages)
             await self.destroy_phase(pages)
         finally:
@@ -398,7 +386,7 @@ class CanaryWalker(ui_walk._Walker):
             self.window = None
             self.submit_tokens = []
         if ui_walk._defrag(self.page.url) != page_url:
-            await self._budget()
+            await self._pace()
             await self.page.goto(page_url, wait_until="domcontentloaded")
             await self._settle(self.page)
 

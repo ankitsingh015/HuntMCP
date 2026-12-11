@@ -39,26 +39,26 @@ def test_switching_target_does_not_touch_other_targets_files(tmp_path):
     root = str(tmp_path / "engagements")
 
     engagement_paths.set_active_target("target-a.com", pointer, root)
-    a_budget = engagement_paths.resolve("budget.json", pointer_path=pointer, engagements_root=root)
-    os.makedirs(os.path.dirname(a_budget), exist_ok=True)
-    with open(a_budget, "w") as f:
-        json.dump({"calls": 42}, f)
+    a_state = engagement_paths.resolve("work-registry.json", pointer_path=pointer, engagements_root=root)
+    os.makedirs(os.path.dirname(a_state), exist_ok=True)
+    with open(a_state, "w") as f:
+        json.dump({"marker": 42}, f)
 
     # force=True: these are deliberate switches this test is exercising --
     # target-a is never marked complete, so without force the conflict
     # guard below would (correctly) refuse both of these.
     engagement_paths.set_active_target("target-b.com", pointer, root, force=True)
-    b_budget = engagement_paths.resolve("budget.json", pointer_path=pointer, engagements_root=root)
-    assert b_budget != a_budget
-    assert not os.path.isfile(b_budget)
+    b_state = engagement_paths.resolve("work-registry.json", pointer_path=pointer, engagements_root=root)
+    assert b_state != a_state
+    assert not os.path.isfile(b_state)
 
     # resuming target-a later is just switching the pointer back --
-    # its budget.json is untouched by anything that happened on target-b
+    # its work-registry.json is untouched by anything that happened on target-b
     engagement_paths.set_active_target("target-a.com", pointer, root, force=True)
-    resumed_budget = engagement_paths.resolve("budget.json", pointer_path=pointer, engagements_root=root)
-    assert resumed_budget == a_budget
-    with open(resumed_budget) as f:
-        assert json.load(f)["calls"] == 42
+    resumed_state = engagement_paths.resolve("work-registry.json", pointer_path=pointer, engagements_root=root)
+    assert resumed_state == a_state
+    with open(resumed_state) as f:
+        assert json.load(f)["marker"] == 42
 
 
 # ---- URL/target-string normalization -----------------------------------------
@@ -209,9 +209,9 @@ def test_cli_set_force_flag_switches_despite_conflict(tmp_path):
 
 def test_resolve_falls_back_to_legacy_when_no_active_target(tmp_path):
     pointer = str(tmp_path / ".active-engagement")
-    assert engagement_paths.resolve("budget.json", pointer_path=pointer) == "budget.json"
+    assert engagement_paths.resolve("work-registry.json", pointer_path=pointer) == "work-registry.json"
     assert engagement_paths.resolve(
-        "budget.json", pointer_path=pointer, legacy_default="/some/legacy/path.json"
+        "work-registry.json", pointer_path=pointer, legacy_default="/some/legacy/path.json"
     ) == "/some/legacy/path.json"
 
 
@@ -221,7 +221,7 @@ def test_resolve_env_override_wins_over_active_target(tmp_path, monkeypatch):
     engagement_paths.set_active_target("example.com", pointer, root)
     monkeypatch.setenv("HUNTMCP_TEST_OVERRIDE", "/explicit/override.json")
     resolved = engagement_paths.resolve(
-        "budget.json", override_env="HUNTMCP_TEST_OVERRIDE",
+        "work-registry.json", override_env="HUNTMCP_TEST_OVERRIDE",
         pointer_path=pointer, engagements_root=root,
     )
     assert resolved == "/explicit/override.json"
@@ -513,20 +513,18 @@ def test_list_engagements_includes_complete_flag(tmp_path):
     assert result[0]["complete"] is True
 
 
-def test_list_engagements_reports_target_and_calls(tmp_path):
+def test_list_engagements_reports_target(tmp_path):
     root = str(tmp_path / "engagements")
     slug_dir = os.path.join(root, "example-com")
     os.makedirs(slug_dir)
     with open(os.path.join(slug_dir, "engagement.yaml"), "w") as f:
         f.write("target: example.com\nin_scope:\n  - example.com\n")
-    with open(os.path.join(slug_dir, "budget.json"), "w") as f:
-        json.dump({"calls": 7}, f)
 
     result = engagement_paths.list_engagements(root)
     assert len(result) == 1
     assert result[0]["slug"] == "example-com"
     assert result[0]["target"] == "example.com"
-    assert result[0]["tier2_calls"] == 7
+    assert "tier2_calls" not in result[0]   # #180: no tool-call counter any more
 
 
 def test_resolve_dir_creates_and_scopes_under_active_target(tmp_path):
@@ -566,16 +564,14 @@ def test_format_session_commands_empty_when_no_engagements(tmp_path):
 
 def test_format_session_commands_prints_one_ready_line_per_engagement(tmp_path):
     root = str(tmp_path / "engagements")
-    for slug, target, calls, complete in [
-        ("target-a-com", "target-a.com", 12, False),
-        ("target-b-com", "target-b.com", 54, True),
+    for slug, target, complete in [
+        ("target-a-com", "target-a.com", False),
+        ("target-b-com", "target-b.com", True),
     ]:
         d = os.path.join(root, slug)
         os.makedirs(d)
         with open(os.path.join(d, "engagement.yaml"), "w") as f:
             f.write(f"target: {target}\nin_scope:\n  - {target}\n")
-        with open(os.path.join(d, "budget.json"), "w") as f:
-            json.dump({"calls": calls}, f)
         if complete:
             open(os.path.join(d, ".complete"), "w").close()
 
@@ -583,11 +579,10 @@ def test_format_session_commands_prints_one_ready_line_per_engagement(tmp_path):
     lines = output.splitlines()
     assert len(lines) == 2
     assert 'source scripts/new-target-session.sh "target-a.com"' in lines[0]
-    assert "12 Tier-2 calls" in lines[0]
+    assert "Tier-2 calls" not in output
     assert "open" in lines[0]
     assert "(this terminal's active target)" in lines[0]
     assert 'source scripts/new-target-session.sh "target-b.com"' in lines[1]
-    assert "54 Tier-2 calls" in lines[1]
     assert "COMPLETE" in lines[1]
     assert "(this terminal's active target)" not in lines[1]
 

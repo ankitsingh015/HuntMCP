@@ -239,7 +239,6 @@ def test_KNOWN_hook_scheme_port_loopback_url_arg_with_engagement_is_allowed(
 @pytest.fixture
 def cem(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 
@@ -424,21 +423,18 @@ def test_SEC1_run_counterfactual_in_scope_base_request_allows_the_send(cem, tmp_
     assert len(seen) == 6 and all(IN_SCOPE in u for u in seen)
 
 
-def test_SEC1_scope_block_is_upstream_of_http_and_of_budget(cem, tmp_path, monkeypatch):
+def test_SEC1_scope_block_is_upstream_of_http(cem, tmp_path, monkeypatch):
     """Replaces the old near-vacuous hook-only 'before HTTP' test with a real
     assertion about the sender's execution boundary: on an out-of-scope
-    base_request nothing downstream runs -- not fetch, not the budget callback,
-    and nothing is persisted."""
+    base_request nothing downstream runs -- not fetch -- and nothing is
+    persisted."""
     _with_engagement(tmp_path, monkeypatch)
     fid, _ = _confirmed_cem(f"https://{OOS}/doc/1")
-    budget_hits = []
-    monkeypatch.setattr(srv, "_enforce_budget", lambda name: budget_hits.append(name))
     spy = _FetchSpy(raise_on_call=True)
     monkeypatch.setattr(srv.http_probe, "fetch", spy)
     out = json.loads(srv.determinism_gate(fid, f"https://{IN_SCOPE}/", k=3))
     assert "error" in out and "scope" in out["error"].lower()
     assert spy.calls == 0
-    assert budget_hits == []
     state = srv.case_store.cem_load_state(fid)
     assert state["trials"] == [] and state["verdicts"] == []
 

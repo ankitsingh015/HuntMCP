@@ -26,7 +26,7 @@ Why read-only, not an agent: matches P2-TEL/P2-E1's own established pattern
 for offline P2 signal modules. Reads ONLY via case_store.case_export()
 (already a read-only export -- no new query surface added), never calls a
 case_store WRITE function, never imports tool_resolver/job_runtime/
-scope_guard/budget_guard -- test_coverage_signal.py's own
+scope_guard -- test_coverage_signal.py's own
 test_coverage_module_has_no_write_or_tool_calls proves this structurally
 (grepping the module's own source, docstring excluded), and
 test_compute_coverage_never_mutates_the_case_store proves it at runtime

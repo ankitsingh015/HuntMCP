@@ -96,7 +96,6 @@ def _executor(calls):
 def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(engagement_paths, "ACTIVE_POINTER", str(tmp_path / ".no-active"))
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     eng = tmp_path / "engagement.yaml"
     eng.write_text(f"target: {invariant_probe._HOST}\n"

@@ -83,7 +83,7 @@ def test_build_close_out_never_writes_to_case_store(tmp_path):
 def test_save_close_out_takes_the_file_lock(tmp_path, monkeypatch):
     """Code-review finding: close-out.json is the identical per-engagement
     JSON state file shape file_lock.py's own docstring exists for
-    (budget.json/work-registry.json/findings-seen.json/scan-escalation.json
+    (work-registry.json/findings-seen.json/scan-escalation.json
     all wrap their read-modify-write in file_lock.locked() for exactly this
     reason -- "_save() is a plain open+write, not an atomic write-then-
     rename, so a read happening mid-write can see a torn/partial JSON file

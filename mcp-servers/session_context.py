@@ -19,7 +19,7 @@ a natural, separately-reviewable follow-up:
     source) -- smaller and more reviewable as its own addition later.
 
 One SQLite file per engagement (session_context.db), resolved via
-engagement_paths.resolve() exactly like case.db/budget.json/
+engagement_paths.resolve() exactly like case.db/
 work-registry.json -- a target switch via
 scripts/switch-engagement.sh set <target> isolates this the same way it
 already isolates everything else, no new isolation logic needed.
@@ -129,7 +129,7 @@ def suggest_object_ids(url_template: str, limit: int = 50,
 
 def clear(db_path: str = DEFAULT_DB_PATH) -> None:
     """Drop all recorded observations -- call at the start of a genuinely
-    fresh engagement, same lifecycle as budget.json/work-registry.json."""
+    fresh engagement, same lifecycle as work-registry.json."""
     conn = _get_conn(db_path)
     try:
         conn.execute("DELETE FROM observed_ids")

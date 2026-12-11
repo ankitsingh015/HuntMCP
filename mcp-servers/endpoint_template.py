@@ -1,7 +1,7 @@
 """Endpoint-template deduplication -- recognizes that /items/1, /items/2,
 ... /items/55 are all instances of the SAME templated endpoint
 (/items/{id}), so testing every single instance a crawl found wastes
-Tier-2 budget for close to zero additional signal once a handful of
+Tier-2 requests for close to zero additional signal once a handful of
 representatives are covered.
 
 Design confirmed by reading a competitor project's actual source during a

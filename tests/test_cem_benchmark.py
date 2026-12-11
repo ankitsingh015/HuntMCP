@@ -4,7 +4,7 @@ against the real localhost benchmark target.
 Drives the PRODUCTION CEM MCP tools (mcp-servers/case-mcp/server.py) against the
 real constructed benchmark HTTP server (tests/fixtures/cem_target/), through the
 full frozen control stack -- E3 (CONFIRMED gate) -> UD-4 (read-only method gate)
--> F1 (scope) -> F2 (budget) -> real http_probe.fetch. The network path is NOT
+-> F1 (scope) -> real http_probe.fetch. The network path is NOT
 monkeypatched: every request in this module is a real loopback HTTP round-trip
 and is corroborated against the target's own independent request log.
 
@@ -48,7 +48,6 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "mcp-servers"))
 sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "cem_target"))
 
-import budget_guard  # noqa: E402  (real per-finding CEM request counter -- F2)
 import scenarios  # noqa: E402  (BLIND manifest -- the only benchmark data CEM legitimately sees)
 from cem_benchmark_app import CemBenchmarkServer  # noqa: E402
 
@@ -87,12 +86,11 @@ def bench():
 @pytest.fixture
 def cem_env(tmp_path, monkeypatch):
     """Per-test isolation of every real side-effecting store the senders touch:
-    the case DB, the budget ledger, and the audit log. No engagement.yaml is
+    the case DB and the audit log. No engagement.yaml is
     written -- the benchmark target is 127.0.0.1, which scope_guard treats as a
     safe test host that needs no engagement; a non-loopback base_request URL is
     therefore correctly refused (exercised by the F1 test below)."""
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(tmp_path / "no-engagement.yaml"))
     return tmp_path
@@ -357,7 +355,7 @@ def test_path_condition_is_a_clean_phase1_limitation(bench, cem_env):
     Pre-existing merged-code behaviour surfaced here (a note for K1, NOT a J1
     fix): `_perturbation_for` returns a closure that only fails when the first
     perturbed trial runs, so `run_counterfactual` cannot fail fast -- it spends
-    the whole baseline arm (k real requests + k budget units) before the
+    the whole baseline arm (k real requests) before the
     perturbed arm raises. It still persists no trial and no verdict for that
     condition, so the causal record stays honest."""
     base_request, sig, conditions, name_map = _translate(bench, "case_07")
@@ -447,10 +445,10 @@ def test_frozen_control_E3_blocks_non_confirmed_finding(bench, cem_env):
     assert bench.requests() == []
 
 
-def test_frozen_controls_F2_budget_and_audit_recorded_on_the_real_path(bench, cem_env):
-    """F2 + E2: every real CEM request is counted against the per-finding CEM
-    ceiling in the real budget.json, and each sender invocation writes exactly
-    one audit line -- both verified against the real files, not a spy."""
+def test_frozen_controls_audit_recorded_on_the_real_path(bench, cem_env):
+    """E2: the senders send exactly the expected real requests, and each sender
+    invocation writes exactly one audit line -- verified against the real target
+    and the real audit file, not a spy. (The F2 request budget was removed in #180.)"""
     base_request, sig, conditions, _ = _translate(bench, "case_01")
     fid = _confirmed_finding()
     defined = _define(fid, base_request, sig, conditions, k=5)
@@ -461,12 +459,6 @@ def test_frozen_controls_F2_budget_and_audit_recorded_on_the_real_path(bench, ce
 
     real_requests = len(bench.requests())
     assert real_requests == 25
-
-    used = budget_guard.cem_requests_used(fid, path=str(cem_env / "budget.json"))
-    assert used == real_requests                                # F2 per-finding counter == reality
-
-    budget = json.loads((cem_env / "budget.json").read_text())
-    assert budget["by_tool"]["case-mcp"] == real_requests       # E2 engagement-wide counter == reality
 
     lines = _audit_lines(cem_env)
     assert len(lines) == 3                                      # one per sender invocation
@@ -488,7 +480,6 @@ import integrity as _integrity  # noqa: E402
 _FIX_DIR = os.path.join(ROOT, "tests", "fixtures", "cem_target")
 _ENV_FILES = {
     "HUNTMCP_CASE_DB_PATH": "case.db",
-    "HUNTMCP_BUDGET_PATH": "budget.json",
     "HUNTMCP_AUDIT_LOG": "audit.jsonl",
     "HUNTMCP_ENGAGEMENT_PATH": "no-engagement.yaml",
 }
@@ -631,6 +622,7 @@ def _k1_conclusion(case_id, mode, workdir):
             "minimal_sets": minimal_sets,
             "bundle_identified_necessary": bundle.get("identified_necessary_conditions"),
             "bundle_incomplete": bundle.get("incomplete"),
+            "server_requests": len(server.requests()),   # what the target actually saw
         }
         return concl, observed
     finally:

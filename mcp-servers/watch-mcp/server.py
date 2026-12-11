@@ -21,14 +21,14 @@ DATA_DIR = os.path.join(BASE_DIR, "..", "..", "data")
 # Legacy/no-active-target fallback only -- NOT the live source of truth.
 # _resolve_db_path() re-resolves fresh on every get_db() call instead of
 # callers reading this constant directly (same reasoning as
-# budget_guard.py's own DEFAULT_PATH comment: a value frozen at import time
+# scope_guard.load_engagement's comment: a value frozen at import time
 # never picks up a later `engagement_paths.py set <target>` switch within
 # the same long-running server process).
 DB_PATH = os.path.join(DATA_DIR, "watch.db")
 
 
 def _resolve_db_path() -> str:
-    """P2-SC: watch.db per-engagement, like budget.json/work-registry.json/
+    """P2-SC: watch.db per-engagement, like work-registry.json/
     findings-seen.json/engagement.yaml/audit.jsonl already are -- two
     parallel-hunted targets no longer share one watch history. Priority:
     HUNTMCP_WATCH_DB_PATH override (tests, advanced manual use) > active

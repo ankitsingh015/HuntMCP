@@ -65,7 +65,6 @@ def in_scope_engagement(tmp_path, monkeypatch):
     eng = tmp_path / "engagement.yaml"
     eng.write_text("target: schema-target\nin_scope:\n  - schema-target\nout_of_scope: []\n")
     monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(eng))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_SCHEMATHESIS_TMP", str(tmp_path / "tmp-schemathesis"))
     return tmp_path
 

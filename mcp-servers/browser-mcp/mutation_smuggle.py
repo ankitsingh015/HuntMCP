@@ -16,7 +16,7 @@ another user; capturing other users' requests / response-queue poisoning stays m
 Sender: stdlib socket/ssl, ONE fresh connection per probe, `Connection: close`, closed
 in `finally`, never reused. Probes carry no cookie, no Authorization, no session data
 and go to `POST /` -- never a recorded path -- so no application state is touched.
-Pure logic + a small sender; the gates (grant, scope, budget, caps) live in
+Pure logic + a small sender; the gates (grant, scope, caps, time) live in
 mutation_runner.Runner.run_smuggling.
 """
 
@@ -151,7 +151,7 @@ def send_raw(host: str, port: int, tls: bool, data: bytes, *, timeout_s: float =
 
 def detect(send, host: str, *, stall_s: float = STALL_S, take=None) -> Result:
     """Run the ladder against `host` (a Host-header value) through `send(bytes) -> Outcome`.
-    `take()` (optional) is called before EVERY send and returns False when a cap/budget is spent."""
+    `take()` (optional) is called before EVERY send and returns False when a cap or the time limit is spent."""
     res = Result()
 
     def step(name: str, kind: str, variant: str, data: bytes) -> Outcome | None:
@@ -166,7 +166,7 @@ def detect(send, host: str, *, stall_s: float = STALL_S, take=None) -> Result:
 
     base = step("baseline", "", "", build_baseline(host))
     if base is None:
-        res.why = "stopped before the baseline (cap/budget)"
+        res.why = "stopped before the baseline (cap/time)"
         return res
     if base.outcome in ("error", "timeout") or base.elapsed_s >= stall_s / 2:
         res.why = f"baseline not usable ({base.outcome}, {base.elapsed_s:.2f}s): timing would prove nothing"
@@ -177,7 +177,7 @@ def detect(send, host: str, *, stall_s: float = STALL_S, take=None) -> Result:
             data = build_probe(kind, variant, host)
             o = step("probe", kind, variant, data)
             if o is None:
-                res.why = f"stopped during {label} probes (cap/budget); TE.CL not run"
+                res.why = f"stopped during {label} probes (cap/time); TE.CL not run"
                 return res
             if o.outcome == "error":
                 res.probe, res.variant = label, variant
@@ -188,7 +188,7 @@ def detect(send, host: str, *, stall_s: float = STALL_S, take=None) -> Result:
             o2 = step("replicate", kind, variant, data)
             if o2 is None:
                 res.probe, res.variant = label, variant
-                res.why = f"{label}/{variant} stalled once; replicate not allowed (cap/budget)"
+                res.why = f"{label}/{variant} stalled once; replicate not allowed (cap/time)"
                 return res
             res.probe, res.variant = label, variant
             if stalled(o2, stall_s):
