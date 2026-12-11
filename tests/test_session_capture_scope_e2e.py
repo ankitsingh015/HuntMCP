@@ -348,7 +348,7 @@ def _run_capture(tmp_path, monkeypatch, port):
         # non-vacuity: the leftovers really are in the window before filtering
         RAW["names"] = sorted(c["name"] for c in await live.context.cookies())
         RAW["origins"] = sorted(o["origin"] for o in (await live.context.storage_state())["origins"])
-        return await sc.finish_capture("alice"), seen_hosts
+        return await sc.finish_capture("alice", keep_open=False), seen_hosts
 
     out, seen_hosts = asyncio.run(go())
     return out, seen_hosts

@@ -23,6 +23,7 @@ human-gate, mail reader and OAuth capture are added by later tasks.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -118,6 +119,8 @@ _ALLOWED_SUMMARY_KEYS = frozenset({
     "identity", "captured", "cookie_count", "has_bearer", "whoami",
     "otp_applied", "magic_link_opened", "captured_params", "callback_host",
     "status", "message", "error", "renewal_hosts",
+    # #233/#206: verification verdict + completeness (names/yes-no only, never values)
+    "verified", "checks", "problems", "window_open", "scope_warnings",
 })
 
 # Playwright cookie attributes carried into identities.json (solves the C2b
@@ -141,6 +144,12 @@ class _LiveCapture:
     # (incl. redirect hops), so a later silent renewal knows which login hosts
     # it may pass through. Default keeps positional constructions working.
     nav_hosts: list = field(default_factory=list)
+    # set by the context's "close" event: the human closed the window or the
+    # browser crashed. A closed entry is stale and never reused (#233 bundle).
+    closed: bool = False
+    # set once finish_capture has saved this window's session; the window is
+    # then a kept-open logged-in window, not a login in progress.
+    saved: bool = False
 
 
 # Reservation placeholder + registry of open captures, keyed by (slug, label),
@@ -320,33 +329,96 @@ def _filter_storage_state(storage: dict, engagement) -> dict:
 
 
 # whoami auto-labelling: map a configured identity endpoint's JSON body to the
-# three non-secret labels the agent is allowed to see. The token/cookies are
+# four non-secret labels the agent is allowed to see. The token/cookies are
 # used to MAKE the call but never appear in the labels or the return value.
+# Keys are tried in order at the top level first, then inside the usual
+# wrapper objects (#233: e.g. {"data": {"personUuid": ..., "companyUuid": ...}}).
 _WHOAMI_FIELDS = {
-    "user_id": ("user_id", "userId", "id", "sub"),
-    "role": ("role", "roles", "userRole"),
-    "org": ("org", "organization", "organization_id", "orgId", "tenant"),
+    "user_id": ("user_id", "userId", "id", "sub", "uuid", "uid", "personUuid", "personId",
+                "person_id", "userUuid", "user_uuid"),
+    "role": ("role", "roles", "userRole", "user_role", "isOwner", "is_owner", "isAdmin", "is_admin"),
+    "org": ("org", "organization", "organization_id", "organizationId", "orgId", "org_id",
+            "tenant", "tenantId", "tenant_id", "company", "companyId", "company_id",
+            "companyUuid", "workspace", "workspaceId", "workspace_id", "accountId", "account_id"),
+    "email": ("email", "emailAddress", "email_address", "primaryEmail", "mail"),
 }
+_WHOAMI_CONTAINERS = ("user", "data", "me", "account", "profile", "person", "currentUser",
+                      "current_user", "viewer", "result")
 
 
-def _extract_whoami(body: dict) -> dict:
-    out: dict = {}
-    for label, keys in _WHOAMI_FIELDS.items():
-        value = None
-        if isinstance(body, dict):
-            for k in keys:
-                if k in body and body[k] is not None:
-                    value = body[k]
-                    break
-        out[label] = None if value is None else str(value)
+def _whoami_scalar(value):
+    """A label value as a short string: objects give their id/uuid/name, lists
+    are comma-joined, None stays None."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        for k in ("id", "uuid", "name", "slug"):
+            if value.get(k) is not None:
+                return str(value[k])
+        return None
+    if isinstance(value, list):
+        parts = [_whoami_scalar(v) for v in value]
+        parts = [p for p in parts if p]
+        return ",".join(parts) if parts else None
+    return str(value)
+
+
+def _whoami_candidates(body) -> list[dict]:
+    """The body, then its wrapper objects (one and two levels deep)."""
+    if not isinstance(body, dict):
+        return []
+    out = [body]
+    for k in _WHOAMI_CONTAINERS:
+        inner = body.get(k)
+        if isinstance(inner, dict):
+            out.append(inner)
+    for inner in list(out[1:]):
+        for k in _WHOAMI_CONTAINERS:
+            deeper = inner.get(k)
+            if isinstance(deeper, dict):
+                out.append(deeper)
     return out
 
 
-def _whoami_fetch(url: str, cookies: list[dict], authorization: str | None) -> dict:
-    """GET the whoami endpoint with the captured identity and return its parsed
-    JSON body. Indirection so tests can inject a body without a network call.
-    Uses the repo's scoped http_probe primitive; the identity material is used
-    only to make the request, never returned."""
+def _dotted(body, path: str):
+    cur = body
+    for part in str(path).split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def _extract_whoami(body, field_paths: dict | None = None) -> dict:
+    """field_paths: optional engagement override {label: "dotted.path"} that
+    wins over the built-in key list for that label."""
+    out: dict = {}
+    overrides = field_paths if isinstance(field_paths, dict) else {}
+    cands = _whoami_candidates(body)
+    for label, keys in _WHOAMI_FIELDS.items():
+        value = None
+        path = overrides.get(label)
+        if isinstance(path, str) and path:
+            value = _whoami_scalar(_dotted(body, path))
+        if value is None:
+            for cand in cands:
+                for k in keys:
+                    if cand.get(k) is not None:
+                        value = _whoami_scalar(cand[k])
+                        if value is not None:
+                            break
+                if value is not None:
+                    break
+        out[label] = value
+    return out
+
+
+def _whoami_fetch(url: str, cookies: list[dict], authorization: str | None):
+    """GET the whoami endpoint with the captured identity -> (status, parsed
+    JSON body or {}). Redirects are NOT followed: a logged-out session's 302 to
+    the login page must read as a failure, not as an HTML 200 (#233). Uses the
+    repo's http_probe primitive; the identity material is used only to make the
+    request, never returned. Indirection so tests can inject a response."""
     from http_probe import fetch
 
     headers: dict[str, str] = {}
@@ -355,13 +427,14 @@ def _whoami_fetch(url: str, cookies: list[dict], authorization: str | None) -> d
         headers["Cookie"] = cookie_header
     if authorization:
         headers["Authorization"] = authorization
-    r = fetch(url, "GET", headers, None, 10.0)
-    if r.error or not r.body:
-        return {}
+    r = fetch(url, "GET", headers, None, 10.0, allow_redirects=False)
+    if r.error:
+        return None, {}
     try:
-        return json.loads(r.body)
+        body = json.loads(r.body) if r.body else {}
     except Exception:
-        return {}
+        body = {}
+    return r.status, body
 
 
 def _quarantine_whoami(whoami: dict) -> dict:
@@ -375,20 +448,164 @@ def _quarantine_whoami(whoami: dict) -> dict:
     }
 
 
-def _whoami(cookies: list[dict], authorization: str | None, whoami_url: str, engagement) -> dict:
-    if not whoami_url:
-        return {}
-    if not scope_guard.is_in_scope(whoami_url, engagement):
-        return {}
+# --------------------------------------------- post-capture verification (#233)
+
+# Fallback when the engagement names no auth cookie: a cookie whose NAME looks
+# like a session/auth cookie. Reported as a hint only, never a failure on its own.
+_SESSION_NAME_RE = re.compile(
+    r"session|sessid"  # session, PHPSESSID, JSESSIONID, ASP.NET_SessionId
+    r"|(?:^|[._-])(?:sid|auth|token|jwt|login|remember[_-]?me)(?:$|[._-])",  # whole name parts only
+    re.IGNORECASE)
+_EXPECT_FIELDS = frozenset(_WHOAMI_FIELDS)
+
+
+def _capture_verify_cfg(live) -> dict:
+    """The engagement's capture_verify block, re-read at finish time so a fix
+    the human makes to engagement.yaml after a failed verification applies to
+    the retry without a new login. Falls back to the start-time engagement."""
     try:
-        return _extract_whoami(_whoami_fetch(whoami_url, cookies, authorization))
+        fresh = _load_engagement()
+        if fresh.target == live.engagement.target:
+            cfg = getattr(fresh, "capture_verify", None)
+            if isinstance(cfg, dict):
+                return cfg
     except Exception:
-        return {}
+        pass
+    cfg = getattr(live.engagement, "capture_verify", None)
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _str_list(value) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [str(v) for v in value if isinstance(v, (str, int))]
+    return []
+
+
+def _verify_capture(label: str, cookies: list[dict], authorization: str | None,
+                    whoami_url: str, engagement, cfg: dict, storage_origins: int = 0):
+    """-> (whoami labels, checks, problems). checks/problems hold names,
+    yes/no and status codes only -- never a cookie/token value, and never a
+    target-supplied whoami value (those reach the agent only quarantined)."""
+    problems: list[str] = []
+    names = [c.get("name") or "" for c in cookies]
+    wanted = _str_list(cfg.get("auth_cookie_names"))
+    checks: dict = {"cookie_count": len(cookies), "bearer": "yes" if authorization else "no",
+                    "storage_origins": storage_origins}
+    if wanted:
+        missing = [n for n in wanted if n not in names]
+        checks["session_cookie_present"] = "no" if missing else "yes"
+        checks["session_cookie_basis"] = "configured"
+        checks["missing_cookie_names"] = missing
+        if missing:
+            problems.append("expected auth cookie(s) missing from the in-scope capture: "
+                            + ", ".join(missing))
+    else:
+        checks["session_cookie_present"] = "yes" if any(_SESSION_NAME_RE.search(n) for n in names) else "no"
+        checks["session_cookie_basis"] = "name heuristic"
+    if not cookies and not authorization and not storage_origins:
+        problems.append("no in-scope cookies, Authorization header or localStorage were captured -- "
+                        "the login probably did not finish, or the session lives on a host "
+                        "that is not in scope")
+
+    whoami: dict = {}
+    if not whoami_url:
+        checks["whoami"] = "not configured"
+    elif not _explicit_in_scope(whoami_url, engagement):
+        # explicit scope only (as the cookie filter): the captured session is
+        # sent to this URL, so the safe-test-host shortcut must not apply
+        checks["whoami"] = "failed (out of scope)"
+        problems.append("whoami_url is out of scope for this engagement")
+    else:
+        try:
+            status, body = _whoami_fetch(whoami_url, cookies, authorization)
+        except Exception:
+            status, body = None, {}
+        if status is not None and 200 <= status < 300:
+            checks["whoami"] = f"ok (HTTP {status})"
+            whoami = _extract_whoami(body, cfg.get("whoami_fields"))
+        else:
+            shown = f"HTTP {status}" if status is not None else "no response"
+            checks["whoami"] = f"failed ({shown})"
+            problems.append(f"whoami check failed ({shown}) -- the captured session is not "
+                            "logged in (a 3xx usually means a redirect to the login page)")
+
+    expect_all = cfg.get("expect")
+    expect = expect_all.get(label) if isinstance(expect_all, dict) else None
+    if not isinstance(expect, dict) or not expect:
+        checks["identity"] = "not configured"
+    elif not whoami_url:
+        checks["identity"] = "not checked"
+        problems.append(f"capture_verify.expect.{label} is set but no whoami_url is configured")
+    elif not whoami:
+        checks["identity"] = "not checked"
+    else:
+        bad = []
+        for fld, want in expect.items():
+            if fld not in _EXPECT_FIELDS:
+                bad.append(f"{fld} (unknown field)")
+                continue
+            got = whoami.get(fld)
+            if got is None or str(got).strip().lower() != str(want).strip().lower():
+                bad.append(str(fld))
+        checks["identity"] = ("mismatch: " + ", ".join(bad)) if bad else "match"
+        if bad:
+            problems.append("captured identity does not match capture_verify.expect."
+                            f"{label} ({', '.join(bad)}) -- wrong account in the window "
+                            "(e.g. SSO sign-up vs email sign-up made two accounts)")
+    return whoami, checks, problems
+
+
+def _completeness_line(checks: dict) -> str:
+    return (f"session cookie present: {checks.get('session_cookie_present')} "
+            f"({checks.get('session_cookie_basis')}); bearer: {checks.get('bearer')}; "
+            f"in-scope cookies: {checks.get('cookie_count')}; whoami: {checks.get('whoami')}; "
+            f"identity: {checks.get('identity')}")
+
+
+_NEVER_PASTE = ("Never paste cookie or token values into the chat -- this summary already "
+                "reports what was captured.")
+
+
+def _login_hops(nav_hosts, engagement) -> list[str]:
+    """The login round trip: hosts before the window's LAST landing on an
+    explicitly in-scope host (what the human browsed afterwards is not part of
+    the login). No in-scope landing at all -> every host (the login never got
+    back into scope, which is exactly what the human needs to hear)."""
+    seq = list(nav_hosts or [])
+    last_app = max((i for i, h in enumerate(seq) if _explicit_in_scope(h, engagement)), default=-1)
+    return seq if last_app < 0 else seq[:last_app]
+
+
+def _host_warnings(hosts, engagement) -> list[str]:
+    """Human-readable notes for login-flow hosts that are not explicitly in
+    scope. Cookies set on such a host are never saved by the capture."""
+    try:
+        from session_refresh import BUILTIN_IDP_PATTERNS
+    except Exception:
+        BUILTIN_IDP_PATTERNS = ()
+    out: list[str] = []
+    seen: set = set()
+    for raw in hosts or []:
+        host = (scope_guard._host_of(raw) or "").lower().strip(".")
+        if not host or host in seen or _explicit_in_scope(host, engagement):
+            continue
+        seen.add(host)
+        if any(scope_guard._matches(host, p) for p in BUILTIN_IDP_PATTERNS):
+            out.append(f"{host}: identity provider (not in scope) -- expected for SSO; "
+                       "its own cookies are not saved and not needed")
+        else:
+            out.append(f"{host}: login host is NOT in scope -- cookies the app sets there will "
+                       "NOT be saved. If the session lives on this host, ask the human whether "
+                       "the program allows adding it to in_scope")
+    return out
 
 
 def _build_identity_entry(cookies: list[dict], authorization: str | None,
                           login_url: str, whoami: dict | None, app_url: str | None = None,
-                          renewal_hosts: list[str] | None = None, whoami_url: str = "") -> dict:
+                          renewal_hosts: list[str] | None = None, whoami_url: str = "",
+                          verified: bool = True, verify_problems: list[str] | None = None) -> dict:
     return {
         "cookies": cookies,
         "authorization": authorization,
@@ -398,6 +615,8 @@ def _build_identity_entry(cookies: list[dict], authorization: str | None,
         "app_url": app_url or login_url,
         "renewal_hosts": list(renewal_hosts or []),
         "whoami_url": whoami_url or "",
+        "verified": bool(verified),
+        "verify_problems": list(verify_problems or []),
     }
 
 
@@ -580,7 +799,7 @@ def _read_latest_link(mailbox: dict, link_host: str) -> str | None:
 def _live_or_none(identity_label: str, slug: str | None):
     key = (_slug(slug), identity_label)
     live = _live_captures.get(key)
-    if live is None or live is _PENDING:
+    if live is None or live is _PENDING or getattr(live, "closed", False):
         return None
     return live
 
@@ -596,6 +815,10 @@ async def apply_pending_otp(identity_label: str, slug: str | None = None,
     if live is None:
         return _safe_summary(identity_label, otp_applied=False,
                              error="no open capture window -- start_capture first")
+    if live.saved:
+        return _safe_summary(identity_label, otp_applied=False,
+                             error="this capture is already saved -- the window is a kept-open "
+                                   "logged-in window, not a login in progress")
     try:
         entry = roster_entry(identity_label)
     except KeyError:
@@ -631,6 +854,10 @@ async def open_pending_magic_link(identity_label: str, link_host: str,
     if live is None:
         return _safe_summary(identity_label, magic_link_opened=False,
                              error="no open capture window -- start_capture first")
+    if live.saved:
+        return _safe_summary(identity_label, magic_link_opened=False,
+                             error="this capture is already saved -- the window is a kept-open "
+                                   "logged-in window, not a login in progress")
     try:
         entry = roster_entry(identity_label)
     except KeyError:
@@ -752,10 +979,16 @@ async def start_capture(identity_label: str, login_url: str, slug: str | None = 
     first. Never automates the login/captcha/2FA -- that is always the human."""
     slug = _slug(slug)
     key = (slug, identity_label)
-    if key in _live_captures:
-        return {"error": f"a capture is already open for {identity_label!r} -- "
-                         "run the printed confirm-capture.sh then finish_capture, "
-                         "or finish_capture first for a fresh one"}
+    existing = _live_captures.get(key)
+    if isinstance(existing, _LiveCapture) and existing.closed:
+        # the human closed the window (or the browser crashed): stale entry,
+        # drop it and open a fresh window instead of claiming one is open
+        _live_captures.pop(key, None)
+        await _close_live(existing)
+    elif existing is not None:
+        return {"error": f"a capture window is already open for {identity_label!r} -- "
+                         "call finish_capture to save (or re-save) it, or close_capture "
+                         "to close it before starting a fresh one"}
     try:
         _safe_label(identity_label)
     except ValueError as e:
@@ -800,40 +1033,97 @@ async def start_capture(identity_label: str, login_url: str, slug: str | None = 
         await _close_live(_LiveCapture(p, context, page, "", {}, engagement, login_url, slug, identity_label, 0.0))
         return {"error": f"could not navigate the capture window to {login_url!r}: {e}"}
     fingerprint = _fingerprint(slug, identity_label, login_url, _secrets.token_hex(8))
-    _live_captures[key] = _LiveCapture(
+    live = _LiveCapture(
         p, context, page, fingerprint, auth_by_host, engagement,
         login_url, slug, identity_label, time.monotonic(), nav_hosts,
     )
+
+    def _on_close(*_args) -> None:
+        live.closed = True
+
+    try:
+        context.on("close", _on_close)
+    except Exception:
+        pass
+    _live_captures[key] = live
+    landed = list(nav_hosts) + [getattr(page, "url", "") or ""]
+    scope_warnings = _host_warnings(landed, engagement)
     _log_call("browser-mcp", ["start_capture", identity_label], returncode=None,
               duration_ms=0.0, block=None)
     return {
         "status": "open",
+        "scope_warnings": scope_warnings,
         "message": (
             f"Capture window open for {identity_label!r}. Log in by hand (captcha/2FA/SSO), "
             f"then run in your OWN terminal:\n"
             f"  scripts/confirm-capture.sh {slug} {identity_label} {fingerprint}\n"
-            f"then call finish_capture({identity_label!r})."
+            f"Call finish_capture({identity_label!r}) now: it waits for that confirmation "
+            "and captures as soon as it appears, so nobody has to tell the agent. "
+            + _NEVER_PASTE
         ),
     }
 
 
+MAX_CONFIRM_WAIT_S = capture_confirm.CONFIRM_TTL_S
+_CONFIRM_POLL_S = 1.0
+
+
+async def _wait_for_confirmation(live: _LiveCapture, wait_s: float) -> bool:
+    """Poll for the human's confirm-capture.sh token for up to wait_s seconds
+    (the script itself is the gate; this only removes the "tell the agent I
+    ran it" step). Stops early if the window is closed."""
+    deadline = time.monotonic() + max(0.0, min(float(wait_s or 0), MAX_CONFIRM_WAIT_S))
+    while True:
+        if capture_confirm.verify_confirmation(live.slug, live.label, live.fingerprint):
+            return True
+        if live.closed or time.monotonic() >= deadline:
+            return False
+        await asyncio.sleep(_CONFIRM_POLL_S)
+
+
 async def finish_capture(identity_label: str, slug: str | None = None,
-                         whoami_url: str = "") -> dict:
+                         whoami_url: str = "", *, keep_open: bool = True,
+                         wait_s: float = 0, save_unverified: bool = False) -> dict:
     """After the human has logged in and confirmed via confirm-capture.sh,
     extract the in-scope cookies (full attributes) + the sniffed Authorization
-    header, write them to a 0600 identities.json + a domain-scoped session
-    file, close the window, and return ONLY a non-secret summary."""
+    header, VERIFY them (#233), write them to a 0600 identities.json + a
+    domain-scoped session file, and return ONLY a non-secret summary.
+
+    wait_s: wait up to this long for the human's confirmation instead of
+    failing at once. keep_open (default True, #206): leave the logged-in window
+    open after saving; close it with close_capture. A failed verification
+    saves nothing and always leaves the window open so the human can fix the
+    login and call finish_capture again -- unless save_unverified=True, which
+    saves the session marked verified=false."""
     slug = _slug(slug)
     key = (slug, identity_label)
     live = _live_captures.get(key)
     if live is None or live is _PENDING:
         return {"error": f"no open capture for {identity_label!r} -- call "
                          "start_capture(identity_label, login_url) first"}
-    if not capture_confirm.verify_confirmation(live.slug, identity_label, live.fingerprint):
+    if live.closed:
+        _live_captures.pop(key, None)
+        await _close_live(live)
+        return {"error": f"the capture window for {identity_label!r} was closed (by hand or a "
+                         "browser crash) before it was saved -- call start_capture again"}
+    if not await _wait_for_confirmation(live, wait_s):
+        if _live_captures.get(key) is not live or live.closed:
+            if _live_captures.get(key) is live:
+                _live_captures.pop(key, None)
+            await _close_live(live)
+            return {"error": f"the capture window for {identity_label!r} was closed while "
+                             "waiting for the human's confirmation -- call start_capture again"}
+        cmd = f"scripts/confirm-capture.sh {live.slug} {identity_label} {live.fingerprint}"
+        if wait_s:
+            return _safe_summary(identity_label, status="waiting_for_human", captured=False,
+                                 window_open=True,
+                                 message=f"Still waiting for the human to run {cmd} in their OWN "
+                                         "terminal. Call finish_capture again to keep waiting.")
         return {"error": "no fresh human confirmation for this capture -- run "
-                         f"scripts/confirm-capture.sh {live.slug} {identity_label} "
-                         f"{live.fingerprint} in your OWN terminal first (the agent "
-                         "cannot satisfy this gate)."}
+                         f"{cmd} in your OWN terminal first (the agent cannot satisfy this "
+                         "gate), or call finish_capture with wait_s to wait for it."}
+    if _live_captures.get(key) is not live:
+        return {"error": f"the capture for {identity_label!r} was closed or replaced meanwhile"}
     try:
         cookies = await live.context.cookies()
     except Exception as e:
@@ -847,12 +1137,34 @@ async def finish_capture(identity_label: str, slug: str | None = None,
         storage = await live.context.storage_state()
     except Exception:
         storage = {"cookies": [], "origins": []}
-    whoami = _whoami(in_scope, authorization, whoami_url, live.engagement)
+    cfg = _capture_verify_cfg(live)
+    if not whoami_url and isinstance(cfg.get("whoami_url"), str):
+        whoami_url = cfg["whoami_url"]
+    saved_storage = _filter_storage_state(storage, live.engagement)
+    whoami, checks, problems = await asyncio.to_thread(
+        _verify_capture, identity_label, in_scope, authorization, whoami_url, live.engagement, cfg,
+        len(saved_storage["origins"]))
     renewal_hosts = learned_renewal_hosts(live.nav_hosts, live.engagement)
+    scope_warnings = _host_warnings(_login_hops(live.nav_hosts, live.engagement), live.engagement)
+    line = _completeness_line(checks)
+    if problems and not save_unverified:
+        _log_call("browser-mcp", ["finish_capture", identity_label, "verification_failed"],
+                  returncode=None, duration_ms=0.0, block=None)
+        return _safe_summary(
+            identity_label, status="verification_failed", captured=False, verified=False,
+            cookie_count=len(in_scope), has_bearer=bool(authorization),
+            whoami=_quarantine_whoami(whoami), checks=checks, problems=problems,
+            window_open=True, scope_warnings=scope_warnings,
+            message=(f"{line}. NOT saved: the capture did not pass verification. Ask the human "
+                     "to fix the login in the still-open window, then call finish_capture "
+                     "again (or save_unverified=True to keep it anyway). " + _NEVER_PASTE))
+    verified = not problems
     entry = _build_identity_entry(in_scope, authorization, live.login_url, whoami,
                                   app_url=_app_url(live.page, live.login_url, live.engagement),
-                                  renewal_hosts=renewal_hosts, whoami_url=whoami_url)
-    _write_identity(identity_label, entry, _filter_storage_state(storage, live.engagement))
+                                  renewal_hosts=renewal_hosts, whoami_url=whoami_url,
+                                  verified=verified, verify_problems=problems)
+    _write_identity(identity_label, entry, saved_storage)
+    live.saved = True
     # metadata only -- record_intake never stores the credential value itself, and
     # writes to its OWN intake-history file (no `path=` -- that param is its storage
     # path override, not the credential's location).
@@ -860,10 +1172,54 @@ async def finish_capture(identity_label: str, slug: str | None = None,
         credential_lifecycle.record_intake("session", obtained_via="session-capture")
     except Exception:
         pass
-    await _close_live(live)
-    _live_captures.pop(key, None)
-    _log_call("browser-mcp", ["finish_capture", identity_label], returncode=None,
-              duration_ms=0.0, block=None)
-    return _safe_summary(identity_label, captured=True, cookie_count=len(in_scope),
+    if not keep_open:
+        await _close_live(live)
+        _live_captures.pop(key, None)
+    _log_call("browser-mcp", ["finish_capture", identity_label,
+                              "saved" if verified else "saved_unverified"],
+              returncode=None, duration_ms=0.0, block=None)
+    kept = (" The window stays open (close it with close_capture); silent renewal re-saves "
+            "the session from it while it is open.") if keep_open else ""
+    return _safe_summary(identity_label, status="saved" if verified else "saved_unverified",
+                         captured=True, verified=verified, cookie_count=len(in_scope),
                          has_bearer=bool(authorization), whoami=_quarantine_whoami(whoami),
-                         renewal_hosts=renewal_hosts)
+                         checks=checks, problems=problems, window_open=keep_open,
+                         renewal_hosts=renewal_hosts, scope_warnings=scope_warnings,
+                         message=f"{line}.{kept} {_NEVER_PASTE}")
+
+
+def saved_live_window(identity_label: str, slug: str | None = None):
+    """The kept-open, already-saved capture window for this label, or None
+    (no window, a login still in progress, or a window the human closed)."""
+    live = _live_or_none(identity_label, slug)
+    return live if live is not None and live.saved else None
+
+
+async def live_window_state(live: _LiveCapture):
+    """(scoped storage_state, sniffed Authorization) read from a kept-open
+    capture window -- the app renews its own session there. In process only."""
+    cookies = await live.context.cookies()
+    try:
+        storage = await live.context.storage_state()
+    except Exception:
+        storage = {"cookies": cookies, "origins": []}
+    state = _filter_storage_state({**storage, "cookies": cookies}, live.engagement)
+    return state, _pick_authorization(live.auth_by_host, live.engagement)
+
+
+async def close_capture(identity_label: str, slug: str | None = None) -> dict:
+    """Close a capture window (kept open after finish_capture, or abandoned)
+    and forget it. Nothing is saved or deleted."""
+    try:
+        _safe_label(identity_label)
+    except ValueError as e:
+        return {"error": str(e)}
+    key = (_slug(slug), identity_label)
+    live = _live_captures.get(key)
+    if live is None or live is _PENDING:
+        return {"error": f"no open capture window for {identity_label!r}"}
+    _live_captures.pop(key, None)
+    await _close_live(live)
+    _log_call("browser-mcp", ["close_capture", identity_label], returncode=None,
+              duration_ms=0.0, block=None)
+    return _safe_summary(identity_label, status="closed", window_open=False)

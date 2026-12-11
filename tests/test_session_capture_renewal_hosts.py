@@ -113,8 +113,11 @@ def _identity():
         return json.load(fh)["xyz"]
 
 
-def test_finish_capture_writes_renewal_hosts_app_url_and_summary():
+def test_finish_capture_writes_renewal_hosts_app_url_and_summary(monkeypatch):
     session_capture._live_captures.clear()
+    # whoami is incidental here; a logged-in 200 so verification (#233) passes
+    # without a real network call
+    monkeypatch.setattr(session_capture, "_whoami_fetch", lambda url, cookies, authorization: (200, {}))
     _seed("https://app.t.com/dashboard", ["app.t.com", "t.auth0.com", "app.t.com"])
     out = asyncio.run(session_capture.finish_capture("xyz", whoami_url="https://api.t.com/me"))
     assert SENTINEL not in json.dumps(out)

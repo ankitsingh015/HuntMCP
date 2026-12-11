@@ -450,14 +450,35 @@ async def start_capture(identity_label: str, login_url: str) -> str:
 
 
 @app.tool()
-async def finish_capture(identity_label: str, whoami_url: str = "") -> str:
-    """After the human logged in and confirmed via confirm-capture.sh, extract
-    the in-scope cookies (full attributes) + sniffed Authorization header, write
-    them to a 0600 identities.json + domain-scoped session file, and return ONLY
-    a non-secret summary ({identity, captured, cookie_count, has_bearer,
-    whoami}). Pass whoami_url (an in-scope endpoint) to auto-label user_id/role/
-    org. Downstream browser-mcp tools consume the capture via session_file path."""
-    return json.dumps(await session_capture.finish_capture(identity_label, whoami_url=whoami_url), indent=2)
+async def finish_capture(identity_label: str, whoami_url: str = "", wait_s: int = 120,
+                         keep_open: bool = True, save_unverified: bool = False) -> str:
+    """Call right after start_capture: waits up to wait_s (max 600) for the
+    human's confirm-capture.sh -- nobody has to tell you they ran it -- then
+    extracts the in-scope cookies + sniffed Authorization header, VERIFIES the
+    session (whoami 2xx without following redirects, the engagement's
+    capture_verify auth_cookie_names / expected identity), and saves it to a
+    0600 identities.json + domain-scoped session file. Returns ONLY a
+    non-secret summary: {status, captured, verified, cookie_count, has_bearer,
+    whoami (user_id/role/org/email), checks (yes/no + names, never values),
+    problems, window_open, scope_warnings, message}.
+    status "waiting_for_human": call again to keep waiting.
+    status "verification_failed": NOTHING was saved and the window stays open --
+    tell the human what failed, let them fix the login, call again (or pass
+    save_unverified=True to keep it marked verified=false).
+    keep_open (default True): the logged-in window stays open after saving;
+    close it with close_capture. whoami_url overrides capture_verify.whoami_url.
+    Never ask the human to paste cookie or token values."""
+    return json.dumps(await session_capture.finish_capture(
+        identity_label, whoami_url=whoami_url, wait_s=wait_s, keep_open=keep_open,
+        save_unverified=save_unverified), indent=2)
+
+
+@app.tool()
+async def close_capture(identity_label: str) -> str:
+    """Close identity_label's capture window (kept open after finish_capture,
+    or abandoned). Saves and deletes nothing. While a saved window is open,
+    refresh_session re-saves the session from it (layer "capture_window")."""
+    return json.dumps(await session_capture.close_capture(identity_label), indent=2)
 
 
 @app.tool()

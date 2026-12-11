@@ -58,11 +58,51 @@ which opens a REAL visible window. You then:
    ```bash
    scripts/confirm-capture.sh <slug> <label> <fingerprint>
    ```
-   (This is the human gate — the agent cannot do this step.)
-4. The agent then calls `finish_capture(label)`, which writes the scoped
-   identity to `data/engagements/<slug>/secrets/identities.json` (0600) and a
-   reusable `session_file`. The agent only ever sees `{captured, cookie_count,
-   has_bearer, whoami}` — never a cookie/token value.
+   (This is the human gate — the agent cannot do this step.) You do not need
+   to tell the agent you ran it: the agent calls `finish_capture(label)` right
+   after `start_capture`, and it waits (up to `wait_s`, default 120 s) for this
+   confirmation, then captures straight away. With two identities, two windows
+   open and each one waits for its own confirmation.
+4. `finish_capture` then **verifies** the session before saving it:
+   - something was captured at all (in-scope cookies or a bearer);
+   - `whoami_url` (argument, or `capture_verify.whoami_url`) answers 2xx —
+     redirects are not followed, so a bounce to the login page fails;
+   - every `capture_verify.auth_cookie_names` cookie is present;
+   - the identity matches `capture_verify.expect.<label>` (e.g. the email), which
+     catches "Google SSO sign-up and email sign-up made two accounts".
+
+   On success it writes the scoped identity to
+   `data/engagements/<slug>/secrets/identities.json` (0600) and a reusable
+   `session_file`. On failure it saves **nothing** and leaves the window open:
+   fix the login there and the agent calls `finish_capture` again
+   (`save_unverified=True` keeps it anyway, marked `verified: false`).
+
+   The summary has a completeness line, e.g. `session cookie present: yes
+   (configured); bearer: no; whoami: ok (HTTP 200); identity: match`, plus
+   `scope_warnings` for login hosts that are not in scope (cookies set there
+   are not saved; `start_capture` already warns when the window lands on one).
+   The agent only ever sees names, yes/no and status codes — never a
+   cookie/token value. **Never paste cookie or token values into the chat.**
+5. The window stays open after a successful save, so you can keep using it.
+   The agent closes it with `close_capture(label)`. While it is open, silent
+   renewal (`refresh_session` / keep-alive) re-saves the session from that
+   window (layer `capture_window`, after a whoami check) — the app keeps its
+   own session fresh there. If you close the window yourself (or
+   Chrome crashes), the next `start_capture` simply opens a fresh one.
+
+Optional per-engagement config in `engagement.yaml`:
+
+```yaml
+capture_verify:
+  whoami_url: https://app.example.com/api/me
+  auth_cookie_names: [session_id]
+  whoami_fields:            # dotted paths, only when the built-in mapping misses
+    user_id: data.personUuid
+    org: data.companyUuid
+  expect:
+    alice: {email: alice+bb@example.com}
+    bob: {org: "1234"}
+```
 
 ## 4. Requirements
 
