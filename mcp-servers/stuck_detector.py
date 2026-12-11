@@ -1,11 +1,8 @@
-"""Cross-call repeat-loop detector -- an EARLIER warning signal than
-budget_guard.py's raw call-count cap, for the specific failure mode a
-count alone can't distinguish: a stuck agent re-issuing the exact same
+"""Cross-call repeat-loop detector, for the specific failure mode a raw
+call count can't distinguish: a stuck agent re-issuing the exact same
 (tool, args) pair over and over, versus a healthy agent making many
-DIFFERENT real calls. budget_guard.py's 500-call cap eventually catches
-either case, but only after burning through most or all of the budget on
-a loop that was never going to produce anything new -- this catches it
-while it's still cheap (3 identical calls in, not 500).
+DIFFERENT real calls. It catches a loop that was never going to produce
+anything new while it's still cheap (3 identical calls in).
 
 Design taken from reading a competitor project's actual source during a
 broader research pass (see gitignored RESEARCH-TODO.md's CyberStrike

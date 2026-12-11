@@ -7,10 +7,10 @@ make_plan(walk_id)   -- no traffic. Profiles every replay-store request and
                         replay store, the ids are stable).
 run(plan_id, ...)    -- one browser context from the walk's session_file;
                         every request goes through context.request under the
-                        send gates (mutation_logic.gate), budget_guard, the
-                        cumulative per-walk cap, read-back + restore for
-                        state-changing variants, and stops on a block signal,
-                        auth loss, budget or time. Results file
+                        send gates (mutation_logic.gate), the cumulative
+                        per-walk cap, read-back + restore for state-changing
+                        variants, and stops on a block signal, auth loss or
+                        time. Results file
                         <walk-id>.mutations-<run_id>.json (0600).
 
 Candidates are LEADS for exploit-agent, never confirmed findings.
@@ -45,7 +45,6 @@ import ui_walk_logic as L  # noqa: E402
 import ui_walk_pass2  # noqa: E402
 import ui_walk_replay as R  # noqa: E402
 import ui_walk_store  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
 from endpoint_template import endpoint_template  # noqa: E402
 
 DEFAULT_MAX_SENT = 400
@@ -407,7 +406,7 @@ class Runner:
 
     async def _send(self, req: M.Req, ctx=None) -> M.Resp:
         host = self._pre_send(req)
-        await self._budget()
+        await self._pace()
         main = ctx is None
         ctx = ctx or self.ctx
         headers = self._wire_headers(req, main)
@@ -422,10 +421,10 @@ class Runner:
         return resp
 
     async def _send_many(self, req: M.Req, n: int) -> list[M.Resp]:
-        """`n` identical requests in parallel (race). Budget is enforced per request BEFORE any goes out."""
+        """`n` identical requests in parallel (race). Each is paced BEFORE any goes out."""
         host = self._pre_send(req, n)
         for _ in range(n):
-            await self._budget()
+            await self._pace()
         headers = self._wire_headers(req, True)
         self.res["sent"] += n
         got = await asyncio.gather(*[self._fetch(self.ctx, req, headers) for _ in range(n)])
@@ -434,12 +433,8 @@ class Runner:
             raise _HostBlocked(host)
         return [M.resp_from(st, body) for st, body in got]
 
-    async def _budget(self) -> None:
-        """budget_guard for EVERY request this runner sends (review fix)."""
-        try:
-            browser_confirm._enforce_budget("browser-mcp")
-        except BudgetExceeded as e:
-            raise _Stop("budget_exhausted", str(e)) from e
+    async def _pace(self) -> None:
+        """Runs before EVERY request this runner sends: the engagement's request delay."""
         if self.delay:
             await asyncio.sleep(self.delay)
 
@@ -447,7 +442,7 @@ class Runner:
         if not self.identity_probe:
             return
         e = self.entries[self.identity_probe]
-        await self._budget()
+        await self._pace()
         r = await self.ctx.request.fetch(e["url"], method="GET", max_redirects=0, fail_on_status_code=False,
                                          timeout=REQUEST_TIMEOUT_MS)
         self.res["sent"] += 1
@@ -462,7 +457,7 @@ class Runner:
         same_file = bool(session_file) and os.path.realpath(session_file) == self.rep.get("session_file_realpath")
         if probe and self.self_ids:
             e = self.entries[probe]
-            await self._budget()
+            await self._pace()
             r = await self.ctx.request.fetch(e["url"], method="GET", max_redirects=0, fail_on_status_code=False,
                                              timeout=REQUEST_TIMEOUT_MS)
             self.res["sent"] += 1
@@ -831,11 +826,6 @@ class Runner:
                     return False
                 if self.res["sent"] + 1 > self.max_sent:
                     stop["why"] = "max_sent"
-                    return False
-                try:
-                    browser_confirm._enforce_budget("browser-mcp")
-                except BudgetExceeded as e:
-                    stop["why"], stop["err"] = "budget_exhausted", str(e)
                     return False
                 if not self.counter.try_take(1, restore=False, cap=self.cap):
                     stop["why"] = "cap-reached"

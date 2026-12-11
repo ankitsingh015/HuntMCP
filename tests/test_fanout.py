@@ -2,7 +2,6 @@ import time
 
 import pytest
 
-import budget_guard
 import fanout
 import job_runtime
 import work_registry
@@ -371,7 +370,7 @@ def test_start_job_exception_is_recorded_as_start_error_not_dropped(monkeypatch)
 
 def test_start_job_exception_on_one_target_does_not_abandon_the_rest(monkeypatch):
     """A launch failure on target 2 of 4 must not propagate out and skip
-    targets 3/4 entirely -- each non-budget exception only affects the one
+    targets 3/4 entirely -- each exception only affects the one
     target that raised; the loop keeps going for the rest."""
     monkeypatch.setattr(fanout, "DEFAULT_CAPS", {"nuclei": 5})
     _stub_work_registry(monkeypatch)
@@ -405,46 +404,6 @@ def test_start_job_exception_on_one_target_does_not_abandon_the_rest(monkeypatch
     assert "d" in result["in_flight"]
 
 
-def test_budget_exceeded_drains_remaining_pending_without_retrying_each_one(monkeypatch):
-    """Once BudgetExceeded fires once, the budget won't un-exceed itself
-    mid-batch -- every remaining pending target is moved straight into
-    results as a start_error, rather than start_job() being called again
-    for each one individually."""
-    monkeypatch.setattr(fanout, "DEFAULT_CAPS", {"nuclei": 5})
-    _stub_work_registry(monkeypatch)
-
-    calls = []
-
-    def fake_start_job(tool_name, jobs, **kwargs):
-        calls.append(kwargs.get("marker"))
-        if kwargs.get("marker") == "b":
-            raise budget_guard.BudgetExceeded("Tier-2 call budget exceeded (500/500)")
-        job_id = f"job-{kwargs.get('marker')}"
-        jobs[job_id] = {"status": "running", "tool_name": tool_name}
-        return {"job_id": job_id, "status": "running", "tool": tool_name}
-
-    monkeypatch.setattr(job_runtime, "start_job", fake_start_job)
-
-    targets = ["a", "b", "c", "d"]
-    batches = {}
-    jobs = {}
-    result = fanout.start_batch(
-        "nuclei", targets, lambda t: {"marker": t}, batches, jobs,
-    )
-
-    # start_job is never called again for c/d once the budget exception
-    # fires on b -- they're drained directly into results.
-    assert calls == ["a", "b"]
-    assert result["results"]["b"]["kind"] == "start_error"
-    assert "budget" in result["results"]["b"]["error"].lower()
-    assert result["results"]["c"]["kind"] == "start_error"
-    assert result["results"]["d"]["kind"] == "start_error"
-    assert result["pending"] == []
-    assert "a" in result["in_flight"]
-    # All four targets accounted for -- none dropped.
-    assert set(result["results"]) | set(result["in_flight"]) == set(targets)
-
-
 def test_start_batch_always_returns_a_batch_id_even_when_the_first_launch_fails(monkeypatch):
     """The second failure mode in the CRITICAL finding: an exception on
     the very first start_job() call inside start_batch() must not prevent
@@ -454,7 +413,7 @@ def test_start_batch_always_returns_a_batch_id_even_when_the_first_launch_fails(
     _stub_work_registry(monkeypatch)
 
     def fake_start_job(tool_name, jobs, **kwargs):
-        raise budget_guard.BudgetExceeded("Tier-2 call budget exceeded")
+        raise RuntimeError("sandbox binary missing")
 
     monkeypatch.setattr(job_runtime, "start_job", fake_start_job)
 

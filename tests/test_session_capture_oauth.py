@@ -13,7 +13,6 @@ import session_capture
 def test_capture_oauth_redirect_writes_params_not_returns_them(monkeypatch):
     eng = scope_guard.Engagement(target="target.com", in_scope=["*.target.com"])
     monkeypatch.setattr(session_capture, "_load_engagement", lambda: eng)
-    monkeypatch.setattr(session_capture, "enforce", lambda *a, **k: {"ok": True})
 
     async def fake_cb(start_url, callback_host, **kwargs):
         return "https://app.target.com/callback?code=SENTINEL_CODE&state=xyz"
@@ -37,7 +36,6 @@ def test_capture_oauth_redirect_writes_params_not_returns_them(monkeypatch):
 def test_capture_oauth_redirect_rejects_traversal_label(monkeypatch):
     eng = scope_guard.Engagement(target="target.com", in_scope=["*.target.com"])
     monkeypatch.setattr(session_capture, "_load_engagement", lambda: eng)
-    monkeypatch.setattr(session_capture, "enforce", lambda *a, **k: {"ok": True})
     called = {"cb": False}
 
     async def fake_cb(start_url, callback_host, **kwargs):
@@ -65,7 +63,6 @@ def test_safe_label_accepts_and_rejects():
 def test_capture_oauth_redirect_out_of_scope_refused(monkeypatch):
     eng = scope_guard.Engagement(target="target.com", in_scope=["*.target.com"])
     monkeypatch.setattr(session_capture, "_load_engagement", lambda: eng)
-    monkeypatch.setattr(session_capture, "enforce", lambda *a, **k: {"ok": True})
     out = asyncio.run(
         session_capture.capture_oauth_redirect(
             "xyz", "https://evil.example.org/oauth/start", "app.target.com"

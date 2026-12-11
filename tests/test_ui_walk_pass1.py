@@ -18,7 +18,6 @@ sys.path.insert(0, os.path.join(ROOT, "mcp-servers", "browser-mcp"))
 sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "ui_walk_target"))
 
 import browser_confirm
-import budget_guard
 import ui_walk
 import ui_walk_logic as L
 from ui_walk_app import requires_browser, serve
@@ -36,7 +35,6 @@ def _walk(app, start, tmp, **kw):
 @pytest.fixture(scope="module")
 def walked(tmp_path_factory):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     # isolation only: a DOM-sink hit must never write into the live engagement's canary registry
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
     app = serve()
@@ -189,7 +187,6 @@ def test_pass1_screenshot_per_page(walked):
 
 @requires_browser
 def test_pass1_auth_lost_stops(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     try:
         inv = _walk(app, app.base_url + "/items", tmp_path, cookie_header="sid=expired")
@@ -201,33 +198,12 @@ def test_pass1_auth_lost_stops(tmp_path, monkeypatch):
 
 @requires_browser
 def test_pass1_respects_max_pages(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     try:
         inv = _walk(app, app.base_url + "/", tmp_path, max_pages=2)
     finally:
         app.close()
     assert len(inv["pages"]) <= 2
-
-
-@requires_browser
-def test_pass1_budget_enforced(tmp_path, monkeypatch):
-    calls = {"n": 0}
-
-    def fake(*_a, **_k):
-        calls["n"] += 1
-        if calls["n"] > 3:
-            raise budget_guard.BudgetExceeded("cap")
-        return {}
-
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", fake)
-    app = serve()
-    try:
-        inv = _walk(app, app.base_url + "/", tmp_path)
-    finally:
-        app.close()
-    assert inv["status"] == "budget_exhausted"
-    assert len(inv["pages"]) <= 3
 
 
 def test_walk_refuses_out_of_scope_start():
@@ -263,7 +239,6 @@ def test_pass1_in_scope_login_redirect_on_one_page_does_not_end_walk(tmp_path, m
     # Found by prove-it-runs: localhost is a safe (in-scope) host live, so
     # /sso-protected -> localhost/login looked like "session lost" and ended
     # the whole walk although the session was still valid elsewhere.
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     try:
         inv = asyncio.run(ui_walk.walk(app.base_url + "/", "map", cookie_header=app.login_cookie(),

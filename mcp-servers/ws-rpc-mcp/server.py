@@ -14,7 +14,7 @@ based extraction picks it up automatically -- no new Python-side scope-
 checking logic needed for this server (same convention idor-mcp already
 established).
 
-Budget/audit enforced directly here (like idor-mcp), since a direct
+Audit logged directly here (like idor-mcp), since a direct
 websockets call doesn't go through tool_resolver.run_tool()'s subprocess
 chokepoint.
 
@@ -36,8 +36,6 @@ sys.path.insert(0, __file__.rsplit("/", 2)[0])
 
 import ws_rpc
 from audit_log import log_call as _log_call
-from budget_guard import BudgetExceeded
-from budget_guard import enforce as _enforce_budget
 from injection_boundary import quarantine as _quarantine
 from mcp.server.fastmcp import FastMCP
 
@@ -64,10 +62,6 @@ def call_ddp_method(url: str, method: str, params: str = "[]", cookie_header: st
     the call timed out -- log the outcome to case-mcp's log_experiment()
     yourself as your own next step (see this module's own docstring)."""
     start = time.monotonic()
-    try:
-        _enforce_budget("ws-rpc-mcp")
-    except BudgetExceeded as e:
-        return f"⚠️ Tier-2 budget exhausted before this call could run: {e}"
 
     try:
         parsed_params = json.loads(params)

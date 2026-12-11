@@ -14,8 +14,7 @@ tool's OWN timeout fires. That races the MCP client's own protocol-level
 per-call timeout, which is shorter and not configurable from here. When
 the client gives up first, the agent sees an opaque "-32001 Request timed
 out" -- but the server was never told to stop, so the scan keeps running
-in the background anyway (already charged against budget_guard.py before
-the subprocess even started). Seeing what looks like a failed call, the
+in the background anyway. Seeing what looks like a failed call, the
 agent's natural next move is to retry -- launching a SECOND scan against
 the same live target while the first is still running underneath it.
 Confirmed live: a dalfox scan_url() call against a staging target hit
@@ -26,9 +25,8 @@ exactly this.
 scan_*() launches the tool via start_job() and returns a job_id
 immediately -- fast enough that no client-side timeout can plausibly fire
 on the launch call itself. The agent then polls check_scan(job_id)
-(wired up per-server as a thin MCP tool) until status is "done". Exactly
-one budget_guard call happens, at launch; polling is a local status read
-with zero target contact, so it must never count as a second Tier-2 call.
+(wired up per-server as a thin MCP tool) until status is "done". Polling
+is a local status read with zero target contact.
 
 ## What's deliberately NOT preserved from run_tool()
 
@@ -68,7 +66,6 @@ from typing import Any, Callable, NamedTuple
 
 import sandbox_runner
 from audit_log import log_call as _log_call
-from budget_guard import enforce as _enforce_budget
 from tool_resolver import classify_block, minimal_subprocess_env
 
 # Past this many seconds since the last poll saw it running, list_jobs()
@@ -128,8 +125,6 @@ def start_job(tool_name: str, args: list[str], max_wall_seconds: int, jobs: dict
     from a background job until poll_job() finds it finished. Files have
     no such limit.
     """
-    _enforce_budget(tool_name)
-
     # S5 (rootless per-run execution boundary): the actual tool now runs
     # inside a fresh, ephemeral, isolated container rather than directly
     # on the host -- see sandbox_runner.py's own module docstring for
@@ -408,15 +403,6 @@ def start_thread_job(tool_name: str, fn: Callable[..., Any], jobs: dict,
     `timeout=`. That means the thread is guaranteed to finish on its own
     even if nobody ever polls it, just without an externally-imposed cap
     on the total.
-
-    Deliberately does NOT call budget_guard.enforce() itself -- unlike
-    start_job(), which wraps exactly the one external subprocess it
-    charges for, `fn` here makes its own real run_tool() calls, and each
-    of those already enforces budget individually inside tool_resolver.
-    An extra charge here for the composite operation itself would inflate
-    the count relative to the actual external calls made, for an
-    operation that (unlike a subprocess) doesn't touch the target on its
-    own.
 
     Considered and rejected: chaining watch-mcp's three sub-calls through
     start_job()/poll_job() directly instead (three separate Popen-backed

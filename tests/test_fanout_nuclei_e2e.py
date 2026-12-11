@@ -103,7 +103,6 @@ def in_scope_engagement(tmp_path, monkeypatch):
     eng = tmp_path / "engagement.yaml"
     eng.write_text(f"target: nuclei-target\nin_scope:\n{in_scope}\nout_of_scope: []\n")
     monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(eng))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     # Full isolation from any real, on-disk engagement state -- a batch run
     # here must never dedupe against, or pollute, a genuine engagement's
     # own work-registry/backoff files (see this repo's own P3-FANOUT commit

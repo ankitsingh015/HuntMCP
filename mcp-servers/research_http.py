@@ -3,32 +3,30 @@
 
 Hand-written probe scripts -- a custom CORS matrix, a cookie-attribute check, a
 cross-account replay helper -- used to reach straight for `urllib.request`,
-bypassing scope_guard, budget_guard, rate limiting, and the audit log entirely.
+bypassing scope_guard, rate limiting, and the audit log entirely.
 One real engagement's ad-hoc scripts sent ~810 requests to in-scope hosts that
-`budget.json` never counted; nothing in the system would have stopped a careless
+the audit log never recorded; nothing in the system would have stopped a careless
 script from hammering the target at full speed. Same structural gap tool_resolver
 exists to close for binary resolution: whenever research needs something outside
 the fixed MCP tool roster, the safety rails must not disappear by default.
 
-This module bundles all four controls into a requests-like get()/post() that is
+This module bundles all three controls into a requests-like get()/post() that is
 one line simpler than raw urllib, so there is no incentive to reach past it:
 
     from research_http import get, post
-    r = get(url, headers=...)    # scope + budget + rate-limit + audit, unavoidable
+    r = get(url, headers=...)    # scope + rate-limit + audit, unavoidable
 
 Enforcement order, all fail-closed BEFORE the socket opens:
   1. scope: scope_guard.outbound_policy_error() (scheme / literal
      metadata-IP pre-check) then scope_guard.is_in_scope() against the active
      engagement.yaml -- the SAME check an MCP tool does. Raises OutOfScope on
      refusal (and when there is no engagement.yaml at all: no scope, no request).
-  2. budget: budget_guard.enforce("research_http") -- counts the call in the
-     SAME budget.json real MCP tools use (by_tool["research_http"]) and raises
-     BudgetExceeded at the hard cap. Ad-hoc volume is now visible to an auditor.
-  3. rate: a minimum inter-request delay from engagement.yaml
+  2. rate: a minimum inter-request delay from engagement.yaml
      `min_request_interval_s` (optional; 0 = no delay), shared across separate
      script invocations via a per-engagement state file, not each script's own
      time.sleep().
-  4. audit: audit_log.log_call("research_http", ...).
+  3. audit: audit_log.log_call("research_http", ...) -- ad-hoc volume is
+     visible in the same audit trail real MCP tools write to.
 The request itself then goes through http_probe.fetch(), which adds the real
 per-connection SSRF boundary (scope_guard.resolved_ip_policy_error, which
 catches DNS-rebinding/alternate-encoding metadata that the literal pre-check in
@@ -48,7 +46,6 @@ import os
 import time
 
 import audit_log
-import budget_guard
 import engagement_paths
 import file_lock
 import http_probe
@@ -69,7 +66,7 @@ def _enforce_scope(url: str) -> scope_guard.Engagement:
     # Cheap literal pre-check first: scheme (blocks file:/ftp:/gopher:/data:)
     # and a literal cloud-metadata/link-local host. http_probe.fetch() still
     # does the real resolved-IP SSRF boundary below; this just refuses the
-    # obvious cases before spending a budget slot.
+    # obvious cases before anything else runs.
     policy = scope_guard.outbound_policy_error(url)
     if policy:
         raise OutOfScope(f"research_http refused: {policy}")
@@ -93,7 +90,7 @@ def _enforce_scope(url: str) -> scope_guard.Engagement:
 def _interval_of(engagement) -> float:
     """engagement.yaml `min_request_interval_s` (optional), as a non-negative
     float. 0.0 (the default when unset / malformed) means no forced delay --
-    scope + budget still apply regardless."""
+    scope + audit still apply regardless."""
     try:
         return max(0.0, float(getattr(engagement, "min_request_interval_s", 0.0) or 0.0))
     except (TypeError, ValueError):
@@ -143,17 +140,15 @@ def _respect_min_interval(interval: float) -> None:
 
 def request(method: str, url: str, *, headers: dict | None = None, body: str | None = None,
             timeout_s: float = 30.0, allow_redirects: bool = False) -> http_probe.FetchResult:
-    """Make one ad-hoc HTTP request with all four engagement controls applied.
-    Raises OutOfScope (scope) or budget_guard.BudgetExceeded (cap) before the
-    socket opens; otherwise returns the http_probe.FetchResult.
+    """Make one ad-hoc HTTP request with all three engagement controls applied.
+    Raises OutOfScope (scope) before the socket opens; otherwise returns the http_probe.FetchResult.
 
     allow_redirects defaults False: an in-scope URL must not 3xx the request
     onto an unchecked host (same stance CEM's senders take)."""
     method = method.upper()
     engagement = _enforce_scope(url)                 # 1. scope (fail-closed)
-    budget_guard.enforce("research_http")            # 2. budget (raises at cap)
-    _respect_min_interval(_interval_of(engagement))  # 3. rate limit (reuse loaded engagement)
-    audit_log.log_call("research_http", [method, url], returncode=None,  # 4. audit
+    _respect_min_interval(_interval_of(engagement))  # 2. rate limit (reuse loaded engagement)
+    audit_log.log_call("research_http", [method, url], returncode=None,  # 3. audit
                        duration_ms=0.0, block=None)
     return http_probe.fetch(url, method, headers or {}, body, timeout_s,
                             allow_redirects=allow_redirects)

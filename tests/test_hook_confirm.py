@@ -107,7 +107,7 @@ def test_request_confirmation_creates_parent_directory(tmp_path):
 def test_token_path_not_engagement_scoped(monkeypatch, tmp_path):
     """Regression guard for a real design mistake caught during S6 planning:
     hook tamper-resistance is a repo/toolchain concern, not per-target hunt
-    state -- unlike budget.json/os-shell-confirm.json, this token must NOT
+    state -- unlike os-shell-confirm.json, this token must NOT
     live under data/engagements/<active-slug>/, or pausing one engagement
     to work on another would silently relocate/invalidate a maintenance
     confirm that has nothing to do with either target."""

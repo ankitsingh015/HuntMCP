@@ -29,7 +29,6 @@ import time
 import uuid
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from budget_guard import enforce as _enforce_budget  # noqa: E402
 from injection_boundary import quarantine as _quarantine  # noqa: E402
 from tool_resolver import minimal_subprocess_env, resolve_tool  # noqa: E402
 
@@ -78,10 +77,6 @@ def generate_payload_url(label: str = "") -> str:
     `list_listeners()` output stays readable across a multi-finding
     engagement."""
     binary = resolve_tool("interactsh-client")
-    try:
-        _enforce_budget("interactsh-client")
-    except Exception as e:  # BudgetExceeded
-        return f"Error: {e}"
 
     session_id = uuid.uuid4().hex[:12]
     work_dir = os.path.join(OOB_DIR, session_id)

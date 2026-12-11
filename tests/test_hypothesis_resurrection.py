@@ -290,8 +290,8 @@ def test_case_mcp_tool_redacts_free_text_and_is_empty_safe(tmp_path, monkeypatch
     assert len(json.loads(raw)["candidates"]) == 1
 
 
-def test_case_mcp_tool_does_not_touch_scope_or_budget(tmp_path, monkeypatch):
+def test_case_mcp_tool_does_not_touch_scope(tmp_path, monkeypatch):
     """Offline DB read: must not be a Tier-2 (target-touching) tool."""
     import inspect
     src = inspect.getsource(srv.find_resurrectable_hypotheses)
-    assert "_enforce_budget" not in src and "scope" not in src.lower().replace("scoped", "")
+    assert "scope" not in src.lower().replace("scoped", "")

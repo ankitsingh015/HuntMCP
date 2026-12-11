@@ -20,7 +20,7 @@ call is scan-agent's own playbook decision (see
 has no tool-calling capability itself, same separation of concerns as
 dedupe_check.py (tracks state, never decides what an agent does with it).
 
-State is per-engagement, reset alongside engagement.yaml/budget.json.
+State is per-engagement, reset alongside engagement.yaml.
 
 CLI usage:
     python3 mcp-servers/scan_escalation.py record <host> <completed|throttled_after_bypass>

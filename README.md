@@ -142,8 +142,9 @@ Preview the result with `python3 mcp-servers/model_gateway.py`.
 - **Scope gate:** a `PreToolUse` hook plus `scripts/check-scope.sh` check every
   target-touching call against `engagement.yaml`. This is a plain rule check, not an LLM
   judgement, so an out-of-scope call is simply blocked.
-- **Budget:** every tool call counts against `HUNTMCP_MAX_TOOL_CALLS` (default 1000),
-  with warnings at 70/85/95% and a hard stop at 100%.
+- **Audit log:** every target-touching call is written to the engagement's
+  `audit.jsonl`, the record of what was tried. There is no tool-call count cap; a
+  stuck loop of identical calls is caught by the stuck detector instead.
 - **Rate limits:** a detected rate limit gets one backoff and retry, and a WAF block is
   reported back to the agent instead of being hammered.
 - **State-changing tests** (canary submits, non-GET mutation) only run under a human-written

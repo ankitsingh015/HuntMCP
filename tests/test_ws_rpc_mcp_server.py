@@ -73,7 +73,6 @@ def _start_background_server(handler=_ddp_handler):
 
 
 def test_call_ddp_method_reports_result(monkeypatch):
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     port_holder, stop, thread = _start_background_server()
     try:
         url = f"ws://127.0.0.1:{port_holder['port']}"
@@ -86,7 +85,6 @@ def test_call_ddp_method_reports_result(monkeypatch):
 
 
 def test_call_ddp_method_reports_ddp_error(monkeypatch):
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     port_holder, stop, thread = _start_background_server()
     try:
         url = f"ws://127.0.0.1:{port_holder['port']}"
@@ -107,7 +105,6 @@ def test_call_ddp_method_quarantines_the_real_ddp_result(monkeypatch):
     treatment for. This test drives a REAL local WebSocket DDP server
     (not mocked), same rigor as this session's other real-fixture
     tests."""
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     port_holder, stop, thread = _start_background_server()
     try:
         url = f"ws://127.0.0.1:{port_holder['port']}"
@@ -123,7 +120,6 @@ def test_call_ddp_method_quarantines_the_real_ddp_result(monkeypatch):
 def test_call_ddp_method_quarantines_the_real_ddp_error(monkeypatch):
     """Same surface, the DDP-level error branch (a target can return
     {"error": ..., "reason": <anything>} for any method it doesn't like)."""
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     port_holder, stop, thread = _start_background_server()
     try:
         url = f"ws://127.0.0.1:{port_holder['port']}"
@@ -141,7 +137,6 @@ def test_call_ddp_method_quarantines_a_real_connect_refused_reason(monkeypatch):
     via ws_rpc.connect()'s own f"DDP connect refused: {msg}" -- same
     surface, reached through the OTHER branch (connection never
     completes) rather than a successful method call."""
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     port_holder, stop, thread = _start_background_server(
         handler=_ddp_handler_refuses_with_injected_reason)
     try:
@@ -155,27 +150,14 @@ def test_call_ddp_method_quarantines_a_real_connect_refused_reason(monkeypatch):
 
 
 def test_call_ddp_method_rejects_non_array_params(monkeypatch):
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     result = ws_rpc_server.call_ddp_method("ws://127.0.0.1:1/x", "m", params='{"not": "an array"}')
     assert "Error" in result
     assert "array" in result.lower()
 
 
 def test_call_ddp_method_rejects_invalid_json_params(monkeypatch):
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", lambda name: None)
     result = ws_rpc_server.call_ddp_method("ws://127.0.0.1:1/x", "m", params="not json")
     assert "Error" in result
-
-
-def test_call_ddp_method_respects_budget_guard(monkeypatch):
-    from budget_guard import BudgetExceeded
-
-    def _raise(name):
-        raise BudgetExceeded("500/500 calls used")
-
-    monkeypatch.setattr(ws_rpc_server, "_enforce_budget", _raise)
-    result = ws_rpc_server.call_ddp_method("ws://127.0.0.1:1/x", "m")
-    assert "budget exhausted" in result.lower()
 
 
 def test_enumerate_ddp_methods_reports_candidates(tmp_path):

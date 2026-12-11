@@ -20,7 +20,7 @@ append-only log across the whole toolkit's history means a human reviewing
 every past engagement's own directory -- and, like tool_gaps.py, nothing
 here is ever auto-actioned, so cross-engagement visibility carries none of
 the cross-target state-isolation risk engagement_paths.py exists to prevent
-for actually-enforced state (scope, budget, dedup).
+for actually-enforced state (scope, dedup).
 
 CLI usage:
     python3 mcp-servers/scope_expansion.py record <host> <evidence> <related_in_scope_host>

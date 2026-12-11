@@ -17,8 +17,9 @@ skills, a continuation once they're exhausted.
 
 Run 3 full loops from the six below; each loop must end with at least
 one new curl test actually executed against the target, not just
-research read. Stop only when 3 consecutive loops yield nothing new or
-the Tier-2 tool-call budget (`budget_guard.py`) is hit.
+research read. Stop only when 3 consecutive loops yield nothing new, or
+the target starts blocking requests (429s, WAF block pages) and slowing
+down does not clear it.
 
 ## The six research loops
 

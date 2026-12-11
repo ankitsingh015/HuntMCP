@@ -40,7 +40,6 @@ import scope_guard
 from audit_log import log_call as _log_call
 from injection_boundary import quarantine as _quarantine
 from browser_launch import DEFAULT_TIMEOUT_MS
-from budget_guard import enforce
 from browser_launch import (
     assert_dedicated_profile_dir,
     persistent_context_kwargs,
@@ -730,7 +729,6 @@ async def capture_oauth_redirect(identity_label: str, start_url: str,
         return {"error": f"no active engagement -- write engagement.yaml (Phase 0) first: {e}"}
     if not scope_guard.is_in_scope(start_url, engagement):
         return {"error": f"start_url host is out of scope for this engagement: {start_url!r}"}
-    enforce("browser-mcp")
     try:
         callback_url = await _capture_callback_url(start_url, callback_host)
     except Exception as e:
@@ -777,7 +775,6 @@ async def start_capture(identity_label: str, login_url: str, slug: str | None = 
         return {"error": f"no active engagement -- write engagement.yaml (Phase 0) first: {e}"}
     if not scope_guard.is_in_scope(login_url, engagement):
         return {"error": f"login_url host is out of scope for this engagement: {login_url!r}"}
-    enforce("browser-mcp")
     _live_captures[key] = _PENDING
     auth_by_host: dict = {}
     try:

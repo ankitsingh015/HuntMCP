@@ -455,7 +455,7 @@ def test_a2_server_level_signal_matches_any_tool_of_that_server(manifest, graph)
 def test_a2_bucket_lab_gap_when_every_target_of_the_class_was_unhealthy(manifest, graph):
     res = a2([], manifest, graph, run=run_info(unhealthy_targets=["shop"]))
     assert cls_item(res, "sqli")["bucket_hint"] == "lab-gap"
-    res = a2([], manifest, graph, run=run_info(limit_hit="budget_guard"))
+    res = a2([], manifest, graph, run=run_info(limit_hit="wall-clock"))
     assert cls_item(res, "sqli")["bucket_hint"] == "limit"
 
 
@@ -844,7 +844,7 @@ def test_a4_crawl_without_a_url_is_flagged_host_unmatched():
 
 
 def test_a2_na_mark_wins_the_bucket_over_limit(manifest, graph):
-    res = a2([], manifest, graph, run=run_info(limit_hit="budget_guard"), na_marks=[{"vuln_class": "sqli"}])
+    res = a2([], manifest, graph, run=run_info(limit_hit="wall-clock"), na_marks=[{"vuln_class": "sqli"}])
     assert cls_item(res, "sqli")["bucket_hint"] == "skipped-decision"
 
 

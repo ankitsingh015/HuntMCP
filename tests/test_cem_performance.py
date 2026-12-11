@@ -39,7 +39,7 @@ So config A and config B are measured **in the SAME process**, ~0.5 s apart:
 
 A1 and B share heap/arena/core/thermal, so their ratio isolates exactly
 "cem_engine is now imported". K such processes are run. Each block also does a
-short untimed lead-in (page-alloc / cache). The case DB / evidence / budget /
+short untimed lead-in (page-alloc / cache). The case DB / evidence /
 audit are placed on **tmpfs (/dev/shm)** when available: the normal path commits
 to SQLite every call, and on a real disk the per-commit fsync latency (~ms,
 +-10% block-to-block) is a nuisance an order of magnitude larger than the effect
@@ -160,7 +160,7 @@ _DRIVER_SRC = textwrap.dedent(
     sys.path.insert(0, os.path.join(ROOT, "mcp-servers"))
     sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "cem_target"))
 
-    # Put the case DB / evidence / budget / audit on tmpfs when available. The
+    # Put the case DB / evidence / audit on tmpfs when available. The
     # normal-path bookkeeping commits to SQLite on every call, and on a real disk
     # the per-commit fsync latency (~ms, +-10% block-to-block, disk-state
     # dependent) is a nuisance an order of magnitude larger than the effect under
@@ -180,7 +180,6 @@ _DRIVER_SRC = textwrap.dedent(
         db_on_tmpfs = False
     for _k, _v in {
         "HUNTMCP_CASE_DB_PATH": os.path.join(_STORE, "case.db"),
-        "HUNTMCP_BUDGET_PATH": os.path.join(_STORE, "budget.json"),
         "HUNTMCP_AUDIT_LOG": os.path.join(_STORE, "audit.jsonl"),
         "HUNTMCP_ENGAGEMENT_PATH": os.path.join(_STORE, "no-engagement.yaml"),
     }.items():

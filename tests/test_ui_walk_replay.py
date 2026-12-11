@@ -146,7 +146,6 @@ def test_map_walk_writes_replay_with_profile_put_and_self_id(tmp_path, monkeypat
     import browser_confirm
     import ui_walk
 
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve(vulnerable=True)
     try:
         sf = str(tmp_path / "s.json")
@@ -204,7 +203,6 @@ def test_walk_records_response_meta_for_fixture_page(tmp_path, monkeypatch, walk
     import browser_confirm
     import ui_walk
 
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve(vulnerable=True)
     try:
         sf = str(tmp_path / "s.json")

@@ -159,7 +159,7 @@ def save_health_snapshot(statuses: dict[str, str], path: str | None = None) -> d
     total and timestamp), with each down server's documented fallback, and
     returns the written snapshot.
 
-    Path resolves per-target via engagement_paths (same as budget.json /
+    Path resolves per-target via engagement_paths (same as
     work-registry.json) when not given explicitly -- so it lands under
     data/engagements/<slug>/ once the engagement is set."""
     disconnected = find_disconnected(statuses)

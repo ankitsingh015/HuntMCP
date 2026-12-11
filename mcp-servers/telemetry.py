@@ -22,10 +22,9 @@ reasons and aggregates it after the fact:
     real chokepoint, so "0 hot-path cost" isn't just a claim in this
     docstring -- it's enforced by a regression test.
 
-Honest limits, not silently overclaimed (same standard as audit_log.py/
-budget_guard.py's own documented gaps):
-  (1) `token_yield` is ALWAYS caller-supplied, never measured here --
-      budget_guard.py's own docstring already established why: no MCP
+Honest limits, not silently overclaimed (same standard as audit_log.py's
+own documented gaps):
+  (1) `token_yield` is ALWAYS caller-supplied, never measured here -- no MCP
       server has visibility into the orchestrating agent's own token
       spend, that number lives inside the Claude Code harness driving the
       session. Passing it through this module just

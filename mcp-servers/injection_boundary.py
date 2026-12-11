@@ -17,11 +17,11 @@ MASTER-ROADMAP-PROPOSAL.md's P2-S1 detailed spec, in full:
   Mitigation design: a quarantine/boundary helper that (a) structurally
   frames tool output as DATA (delimited, labeled untrusted), (b) strips/
   neutralizes instruction-shaped control sequences per a documented
-  policy, (c) never lets tool output alter scope/budget/verdict state
+  policy, (c) never lets tool output alter scope/verdict state
   directly. NOT a blocklist of phrases -- a boundary contract.
 
 This module implements (a) and (b). (c) is a structural property of every
-OTHER module in this repo (nothing here calls scope_guard/budget_guard/
+OTHER module in this repo (nothing here calls scope_guard/
 case_store/tool_resolver/job_runtime -- enforced by this file's own test's
 grep, same technique as negative_knowledge.py's advisory-only proof) --
 quarantine() is a pure text transform with no side effects, so it cannot

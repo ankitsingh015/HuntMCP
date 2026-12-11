@@ -82,14 +82,14 @@ def test_previous_state_is_moved_never_deleted_and_config_and_fixture_state_stay
     (edir / "lab" / "pids" / "authz.json").write_text("{}")
     (edir / "engagement.yaml").write_text("target: huntmcp-lab\n")
     (edir / "flow_trace.jsonl").write_text('{"old": 1}\n')
-    (edir / "budget.json").write_text("{}")
+    (edir / "work-registry.json").write_text("{}")
     (edir / "case.db").write_bytes(b"SQLite format 3\x00")
     (edir / "ui-walk" / "w1").mkdir(parents=True)
     (edir / "ui-walk" / "w1" / "x").write_text("keep me")
     work = tmp_path / "work"
     out = lab_full_run.prepare(str(work), engagements_root=str(root))
     dest = work / "previous-engagement-state"
-    assert sorted(out["moved"]) == ["budget.json", "case.db", "flow_trace.jsonl", "ui-walk"]
+    assert sorted(out["moved"]) == ["case.db", "flow_trace.jsonl", "ui-walk", "work-registry.json"]
     assert (dest / "flow_trace.jsonl").read_text() == '{"old": 1}\n'
     assert (dest / "case.db").read_bytes() == b"SQLite format 3\x00"
     assert (dest / "ui-walk" / "w1" / "x").read_text() == "keep me"
@@ -216,25 +216,6 @@ def test_collect_does_not_call_a_warning_or_a_clean_run_a_limit(tmp_path):
         {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning"}},
         {"type": "result", "subtype": "success", "is_error": False, "result": "done"}], exit_status=0)
     assert run["limit_hit"] is False and run["limit_reason"] is None
-
-
-def test_collect_marks_an_exhausted_call_budget_as_a_limit(tmp_path, monkeypatch):
-    # Fourth real T8 run (2026-12-09): huntbrain went recon -> report in 53 min and stopped on the
-    # 500-call budget guard (budget.json calls=501). That stop is a limit, not an agent miss.
-    monkeypatch.delenv("HUNTMCP_MAX_TOOL_CALLS", raising=False)
-    root = tmp_path / "eng"
-    edir = root / lab_manifest.ENGAGEMENT_SLUG
-    edir.mkdir(parents=True)
-    (edir / "budget.json").write_text(json.dumps({"calls": 1001, "by_tool": {}}))
-    work = tmp_path / "work"
-    work.mkdir()
-    run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
-                               engagements_root=str(root), reports_root=str(tmp_path / "reports"))
-    assert run["limit_hit"] is True and run["limit_reason"] == "call-budget:1001/1000"
-    (edir / "budget.json").write_text(json.dumps({"calls": 501}))  # over the old 500 cap, under 1000
-    run = lab_full_run.collect(str(work), start=1000.0, end=2000.0, exit_status=0,
-                               engagements_root=str(root), reports_root=str(tmp_path / "reports"))
-    assert run["limit_hit"] is False
 
 
 def test_collect_timeout_stop_is_still_a_wall_clock_limit(tmp_path):

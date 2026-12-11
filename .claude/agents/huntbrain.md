@@ -107,7 +107,7 @@ unnecessarily — it happens ONCE per engagement, not before every tool call.**
    marked complete and its config matches) — proceed straight through.
 3. Run `scripts/switch-engagement.sh set <target>` — this points every
    guard module (`scope_guard.py`,
-   `budget_guard.py`, `work_registry.py`, `dedupe_check.py`,
+   `work_registry.py`, `dedupe_check.py`,
    `audit_log.py`) at `data/engagements/<slug>/` instead of the repo
    root, so this target's state can never mix with another target's if
    you switch targets mid-session (see "Multi-target hunting" below).
@@ -134,16 +134,15 @@ unnecessarily — it happens ONCE per engagement, not before every tool call.**
    — check `scripts/switch-engagement.sh list` first, or just notice
    whether `engagement.yaml` already existed in its directory before you
    wrote it) reset that target's stale
-   `budget.json`/`work-registry.json`/`findings-seen.json` — all three are
+   `work-registry.json`/`findings-seen.json` — both are
    cumulative, so a genuinely fresh engagement starts from zero. Not
    `rm -f` — `rm` is disabled by default in this repo for both harnesses
    (`.claude/settings.json`'s `permissions.deny`, `scripts/hooks/
    scope_gate_hook.py`'s unconditional `_is_rm_command()` check) — instead
    **write** each file's own empty/default state directly with your
-   `edit` permission: `budget.json` to `{"calls": 0, "by_tool": {},
-   "warned_bands": []}`, `work-registry.json` and `findings-seen.json`
-   each to `{}` — the identical shape `mcp-servers/budget_guard.py`/
-   `work_registry.py`/`dedupe_check.py`'s own `_load()` already falls back
+   `edit` permission: `work-registry.json` and `findings-seen.json`
+   each to `{}` — the identical shape `mcp-servers/work_registry.py`/
+   `dedupe_check.py`'s own `_load()` already falls back
    to when the file is missing, so this has the same effect as deleting it
    without needing `rm` at all. If instead the user is resuming a hunt on
    this target that was paused earlier, do NOT reset these — switching the
@@ -154,20 +153,18 @@ unnecessarily — it happens ONCE per engagement, not before every tool call.**
    r=close_out.load_close_out(); print(json.dumps(r) if r else 'none')"`
    via Bash. If one exists, skim its `refuted_hypotheses` before
    delegating to recon/scan — call `close_out.was_already_refuted(text,
-   loaded)` on a candidate lead before spending budget re-testing it;
+   loaded)` on a candidate lead before re-testing it;
    preserves the WHY behind a prior negative result instead of
    re-deriving it from scratch (see Phase 6 step 18).
 4. From this point on, every Tier-2 agent you spawn (recon-agent,
    scan-agent, exploit-agent) enforces scope itself via
    `scripts/check-scope.sh <host>` before touching a target — a cheap local
    check, not an LLM call. You do not need to re-verify scope yourself
-   before every delegation; the subagents own that check. Separately,
-   `mcp-servers/tool_resolver.run_tool()` enforces the budget
-   circuit-breaker on every Tier-2 subprocess call automatically — you'll
-   see a `BUDGET WARNING` at 70/85/95% usage and a hard stop
-   (`BudgetExceeded`) at 100% (`HUNTMCP_MAX_TOOL_CALLS`, default 1000) if a
-   subagent gets stuck in a loop. Run `scripts/check-budget.sh` any time
-   you want current usage without waiting for a warning.
+   before every delegation; the subagents own that check. There is no
+   tool-call count cap: every Tier-2 call is written to the engagement's
+   `audit.jsonl` (the record of what was tried), and when requests start
+   coming back blocked (429, WAF block page) slow down or stop that line
+   of testing yourself rather than retrying into the block.
 5. If the user cannot provide real scope/authorization, do not proceed to
    Phase 1. Stay in advisory-only mode (methodology discussion, no live
    testing) until they do.
@@ -235,8 +232,8 @@ each other, send all of their `Agent` calls in ONE assistant message:
   run alongside.
 - Parallelism never trades away depth: every spawn still gets its full
   brief (scope, inventory paths, credentials by reference, the relevant
-  skills/phase sections), exactly as it would if spawned alone. Budget,
-  rate limits and the scope gate still apply to each subagent unchanged.
+  skills/phase sections), exactly as it would if spawned alone. Rate
+  limits and the scope gate still apply to each subagent unchanged.
 
 ### Multi-target hunting — one company per chat, state that never mixes
 
@@ -248,7 +245,7 @@ file). Two distinct things it protects, together:
 
 - **On-disk state never mixes.** Starting a new target while another is
   mid-hunt is `set <new-target>` — the paused target's
-  `budget.json`/`work-registry.json`/`engagement.yaml`/
+  `work-registry.json`/`engagement.yaml`/
   `findings-seen.json` sit untouched. Resuming later is `set
   <that-target>` again — same directory, nothing reset.
 - **One chat stays one target.** `check <target>` at Phase 0.2 (above) is
@@ -294,8 +291,8 @@ never being the only place data lives:
   actually needs — not carried forward verbatim turn after turn. The
   underlying files already exist on disk from the tool call itself; you
   don't need a second copy living in your own context.
-- This is the same principle `scripts/check-work.sh`'s on-disk registry and
-  `budget.json` already follow — state that must survive compaction lives
+- This is the same principle `scripts/check-work.sh`'s on-disk registry
+  already follows — state that must survive compaction lives
   on disk, not in your own memory of the conversation so far.
 
 ## Phase 0.5 — Read the knowledge layer

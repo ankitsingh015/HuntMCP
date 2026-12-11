@@ -4,7 +4,7 @@
 # session's "active engagement" pointer stomping another's.
 #
 # Per-target STATE was already isolated (data/engagements/<slug>/
-# engagement.yaml, budget.json, work-registry.json, findings-seen.json,
+# engagement.yaml, work-registry.json, findings-seen.json,
 # downloads/ -- see mcp-servers/engagement_paths.py's own module
 # docstring). What was NOT isolated: which target is "active" right now
 # was tracked by a single shared file, data/.active-engagement, read/
@@ -13,7 +13,7 @@
 # that same pointer -- session A calls `switch-engagement.sh set
 # company-a.com`, session B then calls `set company-b.com`, and session
 # A's NEXT tool call would silently start reading/writing company-b's
-# budget/scope/dedup state instead of its own, even though company-a's
+# scope/dedup state instead of its own, even though company-a's
 # files themselves were never touched.
 #
 # Fix: engagement_paths.py already supports HUNTMCP_ACTIVE_POINTER as an

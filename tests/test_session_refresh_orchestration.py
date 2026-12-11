@@ -40,8 +40,7 @@ def ident(tmp_path, monkeypatch):
     roster.write_text(yaml.safe_dump({"identities": {"xyz": {"note": "t", "profile_dir": str(profile)}}}))
     monkeypatch.setenv("HUNTMCP_TEST_IDENTITIES", str(roster))
     monkeypatch.setattr(session_capture, "_load_engagement", lambda: ENG)
-    calls = {"budget": 0, "notify": []}
-    monkeypatch.setattr(R, "enforce", lambda tool: calls.__setitem__("budget", calls["budget"] + 1))
+    calls = {"notify": []}
     monkeypatch.setattr(R, "notify", lambda title, body: calls["notify"].append((title, body)))
     monkeypatch.setattr(R, "_EXTRA_LAUNCH_ARGS", ("--disable-features=LocalNetworkAccessChecks",))
     session_capture._live_captures.clear()
@@ -116,7 +115,6 @@ def test_refresh_returns_no_secret_and_writes_file(ident, monkeypatch):
     assert oct(os.stat(_sess_path()).st_mode)[-3:] == "600"
     ident_data = json.load(open(engagement_paths.resolve("secrets/identities.json")))
     assert ident_data["xyz"]["authorization"] == "Bearer " + SENTINEL
-    assert ident["calls"]["budget"] == 1
 
 
 def test_refresh_busy_when_capture_open(ident, monkeypatch):
@@ -125,7 +123,7 @@ def test_refresh_busy_when_capture_open(ident, monkeypatch):
     session_capture._live_captures[(session_capture._slug(None), "xyz")] = session_capture._PENDING
     out = _run()
     assert out["status"] == "busy" and out["refreshed"] is False
-    assert seen["l1"] == 0 and ident["calls"]["budget"] == 0
+    assert seen["l1"] == 0
     assert not os.path.exists(_sess_path())
 
 

@@ -59,8 +59,7 @@ def test_should_escalate_reads_back_current_state_without_recording(tmp_path):
 
 def test_should_escalate_takes_the_file_lock_before_reading(tmp_path, monkeypatch):
     """Code-review finding: every sibling guard module in this repo
-    (budget_guard.check_budget(), work_registry.list_active_work(),
-    dedupe_check) wraps even READ-ONLY access in file_lock.locked(),
+    (work_registry.list_active_work(), dedupe_check) wraps even READ-ONLY access in file_lock.locked(),
     because _save() here is a plain open+write, not an atomic
     write-then-rename -- file_lock.py's own docstring names exactly this
     failure mode: "a read happening mid-write can see a torn/partial JSON

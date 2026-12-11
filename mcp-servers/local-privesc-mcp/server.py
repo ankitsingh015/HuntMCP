@@ -4,11 +4,11 @@ this is analysis of operator-supplied command output, not remote
 command execution -- HuntMCP has no C2/remote-shell capability of its
 own).
 
-Deliberately NOT wired to budget_guard.py/audit_log.py, unlike every
+Deliberately NOT wired to audit_log.py, unlike every
 other Tier-2-adjacent tool in this repo -- these functions never touch
 the network or spawn a subprocess, they parse a string the caller
 already has. That's pure local computation, not a Tier-2 action in the
-sense scope_guard.py/budget_guard.py exist to gate; wiring them in here
+sense scope_guard.py exists to gate; wiring them in here
 would just be noise, the same reasoning idor_sweep.py's own internal
 _classify() helper (vs. the real network-touching _fetch()) already
 follows.

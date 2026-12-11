@@ -14,7 +14,7 @@ The engine is split in two:
 | Layer | File | Role |
 |---|---|---|
 | Pure algorithm | `mcp-servers/cem_engine.py` | signatures, classification, ddmin, bundle assembly — no I/O |
-| MCP tools + persistence | `mcp-servers/case-mcp/server.py` (CEM section) + `mcp-servers/case_store.py` (`cem_*` tables/CRUD) | 6 tools, DB rows, scope/budget/audit wiring |
+| MCP tools + persistence | `mcp-servers/case-mcp/server.py` (CEM section) + `mcp-servers/case_store.py` (`cem_*` tables/CRUD) | 6 tools, DB rows, scope/audit wiring |
 
 ---
 
@@ -43,7 +43,6 @@ Before any CEM tool will do real work:
    | Variable | Meaning | Default |
    |---|---|---|
    | `HUNTMCP_CASE_DB_PATH` | SQLite case DB (holds `cem_*` tables) | `<engagement>/case.db` |
-   | `HUNTMCP_BUDGET_PATH` | Tier‑2 budget counter file | `<engagement>/budget.json` |
    | `HUNTMCP_AUDIT_LOG` | JSONL audit trail | `<engagement>/audit.jsonl` |
    | `HUNTMCP_CEM_MAX_REQUESTS_PER_FINDING` | per‑finding CEM request ceiling | `200` |
 
@@ -53,7 +52,7 @@ Before any CEM tool will do real work:
 
 All tools take/return JSON strings (FastMCP). `finding_id` is an `int` throughout.
 Two tools — `determinism_gate` and `run_counterfactual` — are **Tier‑2 senders**: they issue
-real HTTP, enforce budget before every request, write one audit line per call, and are
+real HTTP, write one audit line per call, and are
 scope‑gated (`scripts/hooks/scope_gate_hook.py` → `case-mcp: {determinism_gate,
 run_counterfactual}`). The other four are local bookkeeping tools that send nothing.
 
@@ -118,7 +117,7 @@ Re‑runs the stored `base_request` `k` times **unperturbed**. `determinism_stat
 |---|---|
 | `STABLE` | all `k` trials HIT the oracle, no throttle |
 | `NONDETERMINISTIC` | any MISS, or a 429 seen |
-| `INCOMPLETE` | run was gated/truncated (budget/scope/method) — no real observation |
+| `INCOMPLETE` | run was gated/truncated (scope/method) — no real observation |
 
 `k` defaults to the finding's stored `k`. The `url` argument is an **audit label only** — the
 request actually sent targets `meta["base_request"]["url"]`, and that is what the scope gate
@@ -215,7 +214,7 @@ Assembled by `cem_engine.assemble_bundle`; every string leaf is passed through
 | `controls` | same `Controls.record()` snapshot under the §2.8 name |
 | `k` | replication count |
 | `completeness_bound` | `{"sets_found","trials_used","bounded"}` — how exhaustive the minimal‑set search was |
-| `incomplete` | `true` if any sender stopped this finding's run early (budget/scope/method); the bundle is then a partial artifact |
+| `incomplete` | `true` if any sender stopped this finding's run early (scope/method); the bundle is then a partial artifact |
 
 The bundle is **rendered by report‑agent and always human‑reviewed — never auto‑submitted.**
 
@@ -252,16 +251,16 @@ behavior — do not weaken them.
   It is stored on the finding, re‑validated at every policy gate, and **cannot** be supplied
   as a sender argument.
 
-### 4.3 Budget (F2 + E2)
-- `budget_guard.enforce_cem_finding(finding_id)` — per‑finding ceiling
-  (`HUNTMCP_CEM_MAX_REQUESTS_PER_FINDING`, default **200**), checked **first**.
-- `budget_guard.enforce("case-mcp")` — engagement‑wide Tier‑2 cap.
-- Either raising `BudgetExceeded` stops the arm before the next fetch → graceful
+### 4.3 Request volume (formerly the F2 + E2 budget)
+- #180 removed the tool-call budget: there is no engagement-wide Tier‑2 cap and no
+  per‑finding CEM request ceiling any more. Every sender invocation is still written to
+  the audit log (4.4), and `max_trials` still bounds the ddmin search.
+- A per‑trial scope or method refusal stops the arm before the next fetch → graceful
   `incomplete` result, no partial trial/verdict persisted, `cem_meta.incomplete = 1`.
 
 ### 4.4 Audit & redaction
 - Exactly one `audit_log.log_call("case-mcp", ...)` per sender invocation, with a `block`
-  reason on refusal (`budget` / `scope` / `method` / `error` / `None`).
+  reason on refusal (`scope` / `method` / `error` / `None`).
 - Secret headers (`authorization`, `cookie`, `set-cookie`, `x-api-key`) are redacted in the
   audit log and in the bundle. `Controls.record()` stores header **names only**.
 
@@ -321,7 +320,7 @@ session cookie). Loopback target, so no `engagement.yaml` is needed. `k = 5` thr
 ```
 
 Request cost of the above: `k` (gate) + `2·k` per condition = `5 + 10 + 10 = 25` real HTTP
-requests, all counted against both budgets, each on its own audit line.
+requests, each sender call on its own audit line.
 
 ### Driving the tools in a test
 

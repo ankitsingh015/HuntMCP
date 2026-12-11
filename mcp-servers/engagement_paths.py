@@ -1,12 +1,12 @@
 """Per-target engagement state resolution -- lets HuntBrain run multiple
 targets without one target's paused state getting mixed with another's.
 
-Why this exists: engagement.yaml/budget.json/work-registry.json/
+Why this exists: engagement.yaml/work-registry.json/
 findings-seen.json/audit.jsonl were originally single flat files (repo
 root / data/), reset by deleting them at the start of "a fresh
 engagement." That's fine for exactly one target at a time, but pausing a
 hunt on target A to start target B -- then coming back to A later -- would
-silently reset or overwrite A's scope, budget, and dedup state with B's.
+silently reset or overwrite A's scope and dedup state with B's.
 
 Fix: every guard module resolves its state file against the CURRENTLY
 ACTIVE target's own directory under data/engagements/<slug>/ instead of a
@@ -21,7 +21,7 @@ file on disk does.
 
 Explicit HUNTMCP_*_PATH overrides (already used by tests and for advanced
 use) always win over auto-resolution -- see resolve()'s override_env param,
-used by every caller in scope_guard.py/budget_guard.py/work_registry.py/
+used by every caller in scope_guard.py/work_registry.py/
 dedupe_check.py/audit_log.py.
 
 CLI usage (what HuntBrain runs via Bash at Phase 0):
@@ -50,7 +50,7 @@ CLI usage (what HuntBrain runs via Bash at Phase 0):
         -> creates data/engagements/<slug>/ if needed, points the active
            pointer at it, prints the slug. Idempotent -- calling this again
            for a target that already has a directory (a resume, not a
-           fresh start) does NOT touch its existing budget/work-registry/
+           fresh start) does NOT touch its existing work-registry/
            findings-seen/engagement.yaml; it only switches the pointer.
     python3 mcp-servers/engagement_paths.py complete [<target>]
         -> marks the CURRENTLY active target's directory complete (Phase 6
@@ -65,8 +65,7 @@ CLI usage (what HuntBrain runs via Bash at Phase 0):
         -> prints the active slug and its directory, or "none" if unset
     python3 mcp-servers/engagement_paths.py list
         -> JSON array of every known engagement directory with its target
-           name (from engagement.yaml, if present), Tier-2 call count
-           (from budget.json, if present), and whether it's marked complete
+           name (from engagement.yaml, if present) and whether it's marked complete
            -- a quick "what's paused vs. finished" view
     python3 mcp-servers/engagement_paths.py sessions
         -> human-facing companion to `list`: prints one ready-to-copy
@@ -100,7 +99,7 @@ import file_lock
 # resolved these to mcp-servers/<tool>/data/.active-engagement and
 # mcp-servers/<tool>/data/engagements -- neither existed, so
 # get_active_target() quietly returned None instead of erroring, and every
-# guard module fell back to "no active target," writing budget.json.lock
+# guard module fell back to "no active target," writing work-registry.json.lock
 # files straight into mcp-servers/<tool>/ instead of the real per-engagement
 # directory. Repo-root-anchoring makes the default correct regardless of
 # the caller's cwd; HUNTMCP_ACTIVE_POINTER/HUNTMCP_ENGAGEMENTS_ROOT (used by
@@ -140,7 +139,7 @@ def slugify(target: str) -> str:
     # "iisc.ac.in", "https://iisc.ac.in", "www.iisc.ac.in", and
     # "http://iisc.ac.in/" each produced a DIFFERENT slug (confirmed live:
     # "https-iisc-ac-in" vs "iisc-ac-in"), silently fragmenting one real
-    # target's case.db/budget/scope state across multiple engagement
+    # target's case.db/scope state across multiple engagement
     # folders depending on exactly how it was typed. This only normalizes
     # the host part -- a genuinely different host (a subdomain, a
     # different TLD) still gets its own distinct slug, since that may be a
@@ -201,7 +200,7 @@ def set_active_target(target: str, pointer_path: str | None = None,
     force=True to switch anyway once you've decided that's what you want.
 
     The check-then-write is done under file_lock on the pointer path, the
-    same protection budget_guard.py/work_registry.py/dedupe_check.py
+    same protection work_registry.py/dedupe_check.py
     already use for their own read-modify-write state -- without it, two
     processes calling set_active_target() at nearly the same instant could
     both pass the conflict check before either writes, and one write
@@ -418,7 +417,7 @@ def list_engagements(engagements_root: str | None = None) -> list[dict]:
         d = os.path.join(engagements_root, slug)
         if not os.path.isdir(d):
             continue
-        entry = {"slug": slug, "target": None, "tier2_calls": None,
+        entry = {"slug": slug, "target": None,
                   "complete": is_complete(slug, engagements_root)}
         eng_path = os.path.join(d, "engagement.yaml")
         if os.path.isfile(eng_path):
@@ -427,13 +426,6 @@ def list_engagements(engagements_root: str | None = None) -> list[dict]:
                 with open(eng_path) as f:
                     data = yaml.safe_load(f) or {}
                 entry["target"] = data.get("target")
-            except Exception:
-                pass
-        budget_path = os.path.join(d, "budget.json")
-        if os.path.isfile(budget_path):
-            try:
-                with open(budget_path) as f:
-                    entry["tier2_calls"] = json.load(f).get("calls")
             except Exception:
                 pass
         out.append(entry)
@@ -459,11 +451,10 @@ def format_session_commands(engagements_root: str | None = None,
     for e in engagements:
         target = e["target"] or e["slug"]
         status = "COMPLETE" if e["complete"] else "open"
-        calls = e["tier2_calls"] if e["tier2_calls"] is not None else "?"
         marker = " (this terminal's active target)" if e["slug"] == active_slug else ""
         lines.append(
             f'source scripts/new-target-session.sh "{target}"'
-            f"   # {e['slug']}, {calls} Tier-2 calls, {status}{marker}"
+            f"   # {e['slug']}, {status}{marker}"
         )
     return "\n".join(lines)
 

@@ -111,33 +111,22 @@ def _runner():
     return r
 
 
-# -- CR1 / CR8: every request the runner sends is budget-charged ---------------------
-def test_auth_check_is_budget_charged(monkeypatch):
+# -- CR1 / CR8: every request the runner sends is paced -----------------------------
+def test_auth_check_is_paced(monkeypatch):
     calls = []
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: calls.append(1) or {})
     r = _runner()
     r.ctx = _Ctx(_FakeReq(200))
+
+    async def pace():
+        calls.append(1)
+
+    r._pace = pace
     asyncio.run(r._check_auth())
     assert calls == [1]
 
 
-def test_identity_budget_exhausted_is_budget_status(monkeypatch):
-    from budget_guard import BudgetExceeded
-
-    def boom(*_a, **_k):
-        raise BudgetExceeded("spent")
-
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", boom)
-    r = _runner()
-    r.ctx = _Ctx(_FakeReq(200))
-    with pytest.raises(MR._Stop) as ei:
-        asyncio.run(r._identity(""))
-    assert ei.value.status == "budget_exhausted"
-
-
 # -- CR2: an unknown read-back is restored, and a still-unknown one is loud ---------
 def test_unknown_readback_restores_and_reports(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     r = _runner()
     sent = []
 
@@ -177,7 +166,6 @@ def test_referer_exemption_only_for_exact_planted_url():
 
 # -- runtime finding: a key the restore cannot remove is not "ok" ---------------------
 def test_added_key_left_as_null_is_not_reported_ok(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     r = _runner()
     s1 = {"id": "u-1001", "role": "user"}
     reads = iter([{"id": "u-1001", "role": "user", "admin": True},     # after the variant
@@ -205,7 +193,6 @@ def test_added_key_left_as_null_is_not_reported_ok(monkeypatch):
 
 
 def test_readback_tells_missing_from_null(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     r = _runner()
 
     async def fake_send(req):

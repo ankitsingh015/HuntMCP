@@ -14,7 +14,7 @@ page, inside the canary pass (browser still open):
    while opening them; keep those that return 2xx containing the token BEFORE
    the delete (so they provably reach the object).
 4. Delete for real through the UI control (confirm() accepted), counted against
-   the grant's submit cap + budget.
+   the grant's submit cap.
 5. Re-request every reach-path with the same session: still 2xx + token ->
    candidate "broken-delete"; origin page still renders the token ->
    "delete-leftover". Always emit "delete-idor-candidate" (exploit-agent
@@ -71,10 +71,10 @@ def _excerpt(text: str) -> str:
 
 async def _get(walker, url: str):
     """Replay a GET with the walk's own session (APIRequestContext shares the
-    browser context's cookies). Scope-checked and budget-counted."""
+    browser context's cookies). Scope-checked and paced."""
     if not walker.scope(url) or L.is_mutating_get_url(url):
         return None
-    await walker._budget()
+    await walker._pace()
     try:
         resp = await walker.context.request.get(url, max_redirects=0, timeout=10000)
         return resp.status, await resp.text()
@@ -125,7 +125,7 @@ async def run(walker, pages: list[dict]) -> None:
             if target is None:
                 break
             await _one(walker, prec, tokens, *target)
-            if walker.budget_hit or walker.sent >= walker.cap:
+            if walker.sent >= walker.cap:
                 return
 
 

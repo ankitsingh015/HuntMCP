@@ -43,7 +43,6 @@ def _scope(u):
 
 def _run(vulnerable, tmp_path_factory, max_pages):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     uw = tmp_path_factory.mktemp("uw")
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(uw))   # canary registry never touches a real engagement
     app = serve(vulnerable=vulnerable)
@@ -233,7 +232,6 @@ def test_note_dialog_requires_exact_token():
 
 
 def test_canary_in_web_storage_never_saved_to_session_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     app = serve()
     sess = tmp_path / "session.json"
     try:
@@ -333,9 +331,9 @@ def test_hash_canary_keeps_spa_route(tmp_path):
                 await page.wait_for_timeout(300)
                 before = await page.inner_text("#view")
 
-                async def budget():
+                async def pace():
                     return None
-                await rec_.plant_sources(page, app.base_url + "/ev/spa", rec, budget=budget)
+                await rec_.plant_sources(page, app.base_url + "/ev/spa", rec, pace=pace)
                 after = await page.inner_text("#view")
                 frag = urlsplit(page.url).fragment
                 await rec_.end_page(rec)
@@ -565,7 +563,6 @@ def test_probe_console_error_from_the_probed_frame_still_counts(monkeypatch):
 
 # ------------------------------------------- fix wave item 1: post-save canary scrub
 def test_canary_in_storage_key_never_saved_to_session_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
     monkeypatch.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path / "uw"))
     app = serve()
     sess = tmp_path / "session.json"
@@ -624,10 +621,17 @@ def test_scrub_saved_session_removes_token_keys_and_values(tmp_path, capsys):
 
 
 # ------------------------------------------------------------------ spec 3a: ?query source
-def _query_run(vulnerable, tmp_path_factory, start="/qsink?msg=hello", max_pages=2, budget=None):
+def _query_run(vulnerable, tmp_path_factory, start="/qsink?msg=hello", max_pages=2, on_pace=None):
     mp = pytest.MonkeyPatch()
-    mp.setattr(browser_confirm, "_enforce_budget", budget or (lambda *_a, **_k: {}))
     mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uwq")))
+    if on_pace is not None:
+        real_pace = ui_walk._Walker._pace
+
+        async def counted(self):
+            on_pace()
+            return await real_pace(self)
+
+        mp.setattr(ui_walk._Walker, "_pace", counted)
     app = serve(vulnerable=vulnerable)
     try:
         inv = asyncio.run(ui_walk.walk(app.base_url + start, "map", scope_check=_scope,
@@ -679,16 +683,16 @@ def test_page_without_query_is_no_params(tmp_path_factory):
     assert _page(inv, "/qsink")["dom_sources"]["query"] == "no-params"
 
 
-def test_query_plants_budget_charged_and_capped(tmp_path_factory, monkeypatch):
+def test_query_plants_paced_and_capped(tmp_path_factory, monkeypatch):
     calls = []
     monkeypatch.setattr(ui_walk_events, "_MAX_QUERY_PLANTS", 2)
     _app, inv = _query_run(True, tmp_path_factory, start="/qsink?msg=a&b=2&c=3&d=4",
-                           budget=lambda *_a, **_k: calls.append(1) or {})
+                           on_pace=lambda: calls.append(1))
     page = _page(inv, "/qsink")
     planted = {e["source"] for e in _sinks(page) if e["source"].startswith("query:")}
     assert planted <= {"query:msg", "query:b"}
     assert page["dom_sources"]["query_planted"] == 2
-    assert len(calls) >= 1 + 2   # the page load + one charged navigation per query plant
+    assert len(calls) >= 1 + 2   # the page load + one paced navigation per query plant
 
 
 def test_query_plant_never_on_sso_urls():

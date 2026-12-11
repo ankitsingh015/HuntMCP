@@ -298,7 +298,7 @@ def test_module_has_no_write_or_tool_calls():
         "create_finding(", "update_finding_status(", "score_finding_confidence(",
         "group_root_cause(", "cem_define(", "cem_record_trial(", "cem_record_verdict(",
         "cem_mark_incomplete(", "tool_resolver", "job_runtime", "subprocess", "Popen",
-        "scope_guard", "budget_guard", "raise PermissionError", "sys.exit(",
+        "scope_guard", "raise PermissionError", "sys.exit(",
     ]
     for name in forbidden:
         assert name not in src, f"escalation_value.py must not reference {name!r}"

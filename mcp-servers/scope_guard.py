@@ -183,7 +183,7 @@ class Engagement:
     preauthorized_classes: list[str] = field(default_factory=list)
     # #131: minimum seconds between ad-hoc research_http requests, enforced by
     # research_http.py so one-off probe scripts can't hammer the target. Optional;
-    # 0.0 (default) means no forced delay (scope + budget still apply).
+    # 0.0 (default) means no forced delay (scope + audit still apply).
     min_request_interval_s: float = 0.0
 
 

@@ -154,7 +154,6 @@ _APPROVAL = {"methods": ["POST"], "reason": "confirmed CSRF needs a POST to show
 @pytest.fixture
 def cem(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 

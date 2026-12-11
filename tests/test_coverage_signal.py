@@ -114,7 +114,7 @@ def test_coverage_module_has_no_write_or_tool_calls():
         "group_root_cause(", "cem_define(", "cem_record_trial(", "cem_record_verdict(",
         "cem_mark_incomplete(",
     ]
-    tool_modules = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard", "budget_guard"]
+    tool_modules = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard"]
     for name in write_fns + tool_modules:
         assert name not in src, f"coverage.py must not reference {name!r}"
 

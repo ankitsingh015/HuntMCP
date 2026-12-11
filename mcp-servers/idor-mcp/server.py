@@ -14,15 +14,10 @@ HOST_ARG_KEYS-based extraction picks it up automatically -- no new
 Python-side scope-checking logic needed for this server.
 
 Uses only the standard library (urllib) -- no Playwright, no browser,
-since IDOR targets are almost always JSON/REST APIs. Budget/audit are
-enforced directly here (like playwright-mcp's solve_js_challenge), since
+since IDOR targets are almost always JSON/REST APIs. The audit log is
+written directly here (like playwright-mcp's solve_js_challenge), since
 a direct urllib call doesn't go through tool_resolver.run_tool()'s
-subprocess chokepoint -- and unlike other MCP servers' single-call
-semantics, one sweep_idor() call makes 2 x len(object_ids) real requests,
-so it's counted against the budget by object id, not once per tool call
-(undercounting the real Tier-2 request volume this tool generates would
-let a large object_ids list blow past the intended per-engagement request
-ceiling without ever tripping the circuit breaker).
+subprocess chokepoint.
 """
 
 import json
@@ -40,8 +35,6 @@ import session_context
 import state_change_confirm
 import ui_walk_grant
 from audit_log import log_call as _log_call
-from budget_guard import BudgetExceeded
-from budget_guard import enforce as _enforce_budget
 from mcp.server.fastmcp import FastMCP
 from redact import redact_text
 
@@ -102,11 +95,7 @@ def sweep_idor(url: str, object_ids: list[str] | None = None, method: str = "GET
     Cookie/Authorization are read from identities.json on disk, so the secret
     never passes through the transcript (#128). Requires scope-gate clearance
     first (Tier-2) -- this sends real requests to the live target, one
-    pair per object id. Budget is enforced PER OBJECT ID (2 real requests
-    each), not once for the whole call -- a large object_ids list stops
-    partway through with partial results (not a hard error) the moment
-    the shared Tier-2 budget is exhausted, rather than silently sending
-    far more real requests than the circuit breaker was meant to allow."""
+    pair per object id."""
     start = time.monotonic()
 
     if not object_ids:
@@ -127,13 +116,7 @@ def sweep_idor(url: str, object_ids: list[str] | None = None, method: str = "GET
         return f"ERROR (other identity): {_err} -- no request was sent."
 
     result = idor_sweep.SweepResult(url_template=url)
-    budget_exhausted_at = None
     for object_id in object_ids:
-        try:
-            _enforce_budget("idor-mcp")
-        except BudgetExceeded as e:
-            budget_exhausted_at = str(e)
-            break
         result.verdicts.append(
             idor_sweep.check_one_id(url, object_id, method, owner_headers, other_headers,
                                      body_template or None, idor_sweep.DEFAULT_TIMEOUT_S)
@@ -149,8 +132,6 @@ def sweep_idor(url: str, object_ids: list[str] | None = None, method: str = "GET
     baseline_warning = result.owner_baseline_failure_warning()
     if baseline_warning:
         lines.append(baseline_warning)
-    if budget_exhausted_at:
-        lines.append(f"⚠️ STOPPED EARLY -- Tier-2 budget exhausted: {budget_exhausted_at}")
     lines.append("")
     for v in result.verdicts:
         marker = {"LEAKED": "🔴", "AMBIGUOUS": "🟡", "PROTECTED": "🟢",
@@ -179,7 +160,7 @@ def guess_idor(url: str, known_id: str, method: str = "GET", cookie_header: str 
     sequence-guessed, and returns an empty guess list rather than pretending
     to. Checks the baseline FIRST -- if known_id itself doesn't return real
     200 data with this credential, guessing is skipped entirely rather than
-    wasting budget on ids anchored to a bad baseline. Each guessed id is
+    wasting requests on ids anchored to a bad baseline. Each guessed id is
     classified: PROTECTED (401/403/404 -- access control is working),
     ACCESSIBLE (200 with a real body -- a strong lead, but verify by hand
     whether the object actually belongs to the tested account; this mode
@@ -188,17 +169,11 @@ def guess_idor(url: str, known_id: str, method: str = "GET", cookie_header: str 
     real object here), or ERROR. Same cookie_header/bearer_token convention
     as sweep_idor()/browser-mcp. Requires scope-gate clearance first
     (Tier-2) -- sends real requests to the live target, one per guess plus
-    the baseline check. Budget is enforced per request, same as
-    sweep_idor()."""
+    the baseline check."""
     start = time.monotonic()
     headers, _err = _resolve_headers(label, cookie_header, bearer_token)
     if _err:
         return f"ERROR: {_err} -- no request was sent."
-
-    try:
-        _enforce_budget("idor-mcp")
-    except BudgetExceeded as e:
-        return f"⚠️ Tier-2 budget exhausted before the baseline check could run: {e}"
 
     baseline_url = url.replace("{id}", known_id)
     baseline_body = body_template.replace("{id}", known_id) if body_template else None
@@ -220,13 +195,7 @@ def guess_idor(url: str, known_id: str, method: str = "GET", cookie_header: str 
         )
 
     verdicts: list = []
-    budget_exhausted_at = None
     for guess_id in guesses:
-        try:
-            _enforce_budget("idor-mcp")
-        except BudgetExceeded as e:
-            budget_exhausted_at = str(e)
-            break
         verdicts.append(
             idor_sweep.check_one_guess(url, guess_id, method, headers, body_template or None,
                                         idor_sweep.DEFAULT_TIMEOUT_S)
@@ -241,8 +210,6 @@ def guess_idor(url: str, known_id: str, method: str = "GET", cookie_header: str 
 
     lines = [f"URL template: {url}", f"Known id: {known_id} (baseline confirmed OK)",
              f"Guessed ids tested: {len(verdicts)}/{len(guesses)}", f"Summary: {counts}"]
-    if budget_exhausted_at:
-        lines.append(f"⚠️ STOPPED EARLY -- Tier-2 budget exhausted: {budget_exhausted_at}")
     lines.append("")
     for v in verdicts:
         marker = {"ACCESSIBLE": "🔴", "PROTECTED": "🟢",
@@ -291,7 +258,7 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
     from every comparison -- but only if at least 2 stable fields remain, else INCONCLUSIVE.
     Verdicts: LEAKED (exact same object, all controls clean -- a CANDIDATE, never CONFIRMED
     here), PROTECTED, PUBLIC, SHARED, DIFFERENT, INCONCLUSIVE, BASELINE_FAILED, ERROR,
-    BLOCKED (scope/budget/method gate stopped the run). Read-only by default: a step method
+    BLOCKED (scope/method gate stopped the run). Read-only by default: a step method
     other than GET/HEAD/OPTIONS is refused before any request unless the HUMAN has confirmed it in
     their own terminal with scripts/confirm-state-change.sh <host> <METHODS> (single-use,
     time-limited, bound to this host and these methods -- you cannot supply an approval yourself).
@@ -301,8 +268,8 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
     new object's id, step 2 GETs it) is sent by the owner, and by the other identity only if the
     controls run. `step1_body` (optional, step 1 only) is a JSON string of at most 4 KiB, sent with
     Content-Type: application/json; it must not contain the carried id, is rejected on a read-only
-    step 1, and is never echoed or stored (evidence keeps only a short hash). Scope is checked before EVERY request and Tier-2
-    budget is charged per request. emit_finding=True records a LEAKED result as a DISCOVERED
+    step 1, and is never echoed or stored (evidence keeps only a short hash). Scope is checked before EVERY request.
+    emit_finding=True records a LEAKED result as a DISCOVERED
     case_store finding with the candidate CEM conditions (identity, step order, carried id)
     in its evidence. Requires scope-gate clearance first (Tier-2)."""
     start = time.monotonic()
@@ -368,8 +335,7 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
                     "Ask the user to read that, then run in their own "
                     f"terminal: scripts/confirm-state-change.sh {shlex.quote(host)} {','.join(needed)} {fingerprint} "
                     f"-- no request was sent. {_grant_hint()}")
-    result = authz_diff.run_two_step(wf, owner_headers, other_headers,
-                                     budget_cb=lambda: _enforce_budget("idor-mcp"), approval=approval)
+    result = authz_diff.run_two_step(wf, owner_headers, other_headers, approval=approval)
     lines = [f"Workflow: {redact_text(url)} -> {redact_text(step2_url_template)}",
              f"Verdict: {result.verdict}",
              f"Requests sent: {len(result.requests)}", result.detail]
@@ -401,8 +367,8 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
     object): such an identity gets EXPECTED_ACCESS instead of LEAKED. Do not guess the policy -- take it
     from the program's rules; the default (false) means "must not have access". Per-identity verdicts
     are the same as replay_authz_two_step's (LEAKED is a CANDIDATE only, never CONFIRMED). A BLOCKED
-    identity (scope/budget) stops the rest of the matrix. Scope is checked before EVERY request and
-    Tier-2 budget is charged per request. emit_finding=True records one DISCOVERED case_store finding per
+    identity (scope) stops the rest of the matrix. Scope is checked before EVERY request.
+    emit_finding=True records one DISCOVERED case_store finding per
     wrongly-allowed identity. Requires scope-gate clearance first (Tier-2)."""
     start = time.monotonic()
 
@@ -443,8 +409,7 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
     if _oerr:
         return _done(f"ERROR (owner identity): {_oerr} -- no request was sent.")
     try:
-        rows = authz_diff.run_matrix(wf, owner_headers, identities,
-                                     budget_cb=lambda: _enforce_budget("idor-mcp"))
+        rows = authz_diff.run_matrix(wf, owner_headers, identities)
     except authz_diff.MatrixError as e:
         return _done(f"ERROR: {redact_text(str(e))} -- no request was sent.")
 

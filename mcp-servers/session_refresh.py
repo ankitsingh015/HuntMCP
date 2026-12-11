@@ -38,7 +38,6 @@ import file_lock
 import scope_guard
 import session_capture
 from audit_log import log_call as _log_call
-from budget_guard import BudgetExceeded, enforce
 
 SESSION_STORAGE_KEY = "huntmcp_session_storage"  # == browser_confirm.SESSION_STORAGE_KEY
 _RESTORED_FLAG = "__huntmcp_restored"
@@ -707,10 +706,6 @@ async def refresh_session(identity_label: str, slug: str | None = None) -> dict:
         return _summary(label, status="busy", refreshed=False, needs_human_login=False,
                         message="a refresh for this identity is already running")
     try:
-        try:
-            enforce("browser-mcp")
-        except BudgetExceeded as e:
-            return _summary(label, error=f"budget exhausted: {e}")
         rstate = _load_refresh_state(label)
         if rstate.get("day") != _today():
             rstate.update(day=_today(), count=0)

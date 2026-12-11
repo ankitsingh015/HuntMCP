@@ -56,7 +56,6 @@ def _isolate(monkeypatch, tmp_path):
 @pytest.fixture
 def cem(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 
@@ -114,13 +113,6 @@ def _perturbation_returning(new_req_or_url):
             return new_req_or_url
         return lambda req: {**req, "url": new_req_or_url}
     return _factory
-
-
-def _cem_count(tmp_path, fid):
-    p = tmp_path / "budget.json"
-    if not p.exists():
-        return 0
-    return json.load(open(p)).get("by_cem_finding", {}).get(str(fid), 0)
 
 
 def _assert_blocked_incomplete(out, spy, forbidden=OOS):
@@ -379,7 +371,7 @@ def test_E_no_engagement_perturbation_stays_on_loopback_allowed(cem, tmp_path, m
 
 
 # ======================================================================
-# F. network-boundary evidence (both senders) + budget non-consumption
+# F. network-boundary evidence (both senders)
 # ======================================================================
 
 def test_F_boundary_run_counterfactual_blocked_perturbation(cem, tmp_path, monkeypatch):
@@ -396,9 +388,9 @@ def test_F_boundary_run_counterfactual_blocked_perturbation(cem, tmp_path, monke
     _assert_blocked_incomplete(out, spy)
     st = srv.case_store.cem_load_state(fid)
     assert st["trials"] == [] and st["verdicts"] == []
-    # scope check is upstream of budget_cb: the baseline arm spent 3, the
-    # perturbed arm was denied BEFORE its first budget_cb -> exactly 3, not 4+.
-    assert _cem_count(tmp_path, fid) == 3
+    # the baseline arm sent 3; the perturbed arm was denied BEFORE its first
+    # fetch -> exactly 3 requests on the wire, not 4+.
+    assert spy.calls == 3
     assert len(logged) == 1 and logged[0] == ("case-mcp", "scope")   # one audit line, flagged
 
 

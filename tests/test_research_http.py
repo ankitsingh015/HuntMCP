@@ -1,10 +1,9 @@
 """Issue #131: research_http is the ONLY supported way to make an ad-hoc HTTP
 request during an engagement. Hand-written probe scripts used to call
-urllib.request directly, bypassing scope_guard, budget_guard, the rate limit,
-and the audit log (one engagement's ad-hoc scripts sent ~810 uncounted
-requests). Every get()/post() must enforce all four, fail-closed, BEFORE the
+urllib.request directly, bypassing scope_guard, the rate limit, and the audit
+log (one engagement's ad-hoc scripts sent ~810 unlogged requests). Every
+get()/post() must enforce all three, fail-closed, BEFORE the
 socket opens -- these tests pin that the safety rails cannot be skipped."""
-import json
 import os
 import sys
 
@@ -23,13 +22,6 @@ class _Eng:
         self.in_scope = in_scope
         self.out_of_scope = []
         self.min_request_interval_s = min_interval
-
-
-@pytest.fixture
-def budget(tmp_path, monkeypatch):
-    path = str(tmp_path / "budget.json")
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", path)
-    return path
 
 
 @pytest.fixture
@@ -59,15 +51,15 @@ def _scope(monkeypatch, eng):
 
 # ---- scope enforcement (fail-closed) -----------------------------------------
 
-def test_out_of_scope_url_is_refused_and_opens_no_socket(monkeypatch, budget, audit, no_real_fetch):
+def test_out_of_scope_url_is_refused_and_opens_no_socket(monkeypatch, audit, no_real_fetch):
     _scope(monkeypatch, _Eng(in_scope=["acme-corp.com"]))
     with pytest.raises(research_http.OutOfScope):
         research_http.get("https://not-in-scope.example/x")
     assert no_real_fetch == []  # never fetched
-    assert not os.path.exists(budget)  # no budget spent on an out-of-scope URL
+    assert not os.path.exists(audit)  # refused before the audit step: nothing logged as sent
 
 
-def test_missing_engagement_refuses_every_request(monkeypatch, budget, audit, no_real_fetch):
+def test_missing_engagement_refuses_every_request(monkeypatch, audit, no_real_fetch):
     def boom(*a, **k):
         raise research_http.scope_guard.NoEngagementFile("no engagement.yaml")
     monkeypatch.setattr(research_http.scope_guard, "load_engagement", boom)
@@ -76,7 +68,7 @@ def test_missing_engagement_refuses_every_request(monkeypatch, budget, audit, no
     assert no_real_fetch == []
 
 
-def test_non_http_scheme_and_metadata_host_are_refused(monkeypatch, budget, audit, no_real_fetch):
+def test_non_http_scheme_and_metadata_host_are_refused(monkeypatch, audit, no_real_fetch):
     _scope(monkeypatch, _Eng(in_scope=["acme-corp.com"]))
     for bad in ("file:///etc/passwd", "http://169.254.169.254/latest/meta-data/"):
         with pytest.raises(research_http.OutOfScope):
@@ -84,16 +76,12 @@ def test_non_http_scheme_and_metadata_host_are_refused(monkeypatch, budget, audi
     assert no_real_fetch == []
 
 
-# ---- in-scope request enforces budget + audit + goes through http_probe ------
+# ---- in-scope request audits + goes through http_probe ------------------------
 
-def test_in_scope_request_counts_budget_audits_and_fetches(monkeypatch, budget, audit, no_real_fetch):
+def test_in_scope_request_audits_and_fetches(monkeypatch, audit, no_real_fetch):
     _scope(monkeypatch, _Eng(in_scope=["acme-corp.com"]))
     r = research_http.get("https://acme-corp.com/api", headers={"X-Test": "1"})
     assert r.status == 200
-    # same budget.json real MCP tools use, under a research_http by_tool entry
-    state = json.load(open(budget))
-    assert state["by_tool"]["research_http"] == 1
-    assert state["calls"] == 1
     # audit trail written
     assert os.path.isfile(audit) and "research_http" in open(audit).read()
     # went through http_probe.fetch with our header, and redirects OFF by default
@@ -102,21 +90,11 @@ def test_in_scope_request_counts_budget_audits_and_fetches(monkeypatch, budget, 
     assert no_real_fetch[0]["allow_redirects"] is False
 
 
-def test_post_sends_method_and_body(monkeypatch, budget, audit, no_real_fetch):
+def test_post_sends_method_and_body(monkeypatch, audit, no_real_fetch):
     _scope(monkeypatch, _Eng(in_scope=["acme-corp.com"]))
     research_http.post("https://acme-corp.com/x", body='{"a":1}', headers={})
     assert no_real_fetch[0]["method"] == "POST"
     assert no_real_fetch[0]["body"] == '{"a":1}'
-
-
-def test_budget_cap_raises_before_any_fetch(monkeypatch, budget, audit, no_real_fetch):
-    _scope(monkeypatch, _Eng(in_scope=["acme-corp.com"]))
-    import budget_guard
-    monkeypatch.setattr(budget_guard, "MAX_CALLS", 2)  # cap bound at import; patch the attr
-    research_http.get("https://acme-corp.com/1")  # 1st call ok
-    with pytest.raises(budget_guard.BudgetExceeded):
-        research_http.get("https://acme-corp.com/2")  # 2nd call hits the cap
-    assert len(no_real_fetch) == 1  # the over-budget call never fetched
 
 
 # ---- rate limiter ------------------------------------------------------------
@@ -145,7 +123,7 @@ def test_load_engagement_sources_min_request_interval_from_yaml(tmp_path):
     assert scope_guard.load_engagement(str(p)).min_request_interval_s == 0.0
 
 
-def test_min_interval_delay_is_enforced_and_persists(monkeypatch, tmp_path, budget, audit, no_real_fetch):
+def test_min_interval_delay_is_enforced_and_persists(monkeypatch, tmp_path, audit, no_real_fetch):
     _scope(monkeypatch, _Eng(in_scope=["acme-corp.com"], min_interval=2.0))
     monkeypatch.setenv("HUNTMCP_RESEARCH_HTTP_RATE_PATH", str(tmp_path / "rate.json"))
     slept = []

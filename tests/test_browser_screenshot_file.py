@@ -22,11 +22,6 @@ def app():
     a.close()
 
 
-@pytest.fixture(autouse=True)
-def _no_budget(monkeypatch):
-    monkeypatch.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
-
-
 @requires_browser
 def test_screenshot_to_file_is_capped_jpeg(app, tmp_path):
     r = asyncio.run(browser_confirm.screenshot_to_file(app.base_url + "/tall", wait_ms=100, out_dir=str(tmp_path)))

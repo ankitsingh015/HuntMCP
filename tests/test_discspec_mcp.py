@@ -327,40 +327,6 @@ def test_discover_from_openapi_does_not_log_a_scope_refused_call(in_scope_engage
     assert captured == []
 
 
-def test_discover_from_openapi_enforces_tier2_budget(in_scope_engagement, monkeypatch, tmp_path):
-    """discspec-mcp bypasses job_runtime.start_job() (which calls
-    _enforce_budget() unconditionally for every job-based scanner) --
-    same gap as audit logging above, same fix shape as idor-mcp's own
-    per-request _enforce_budget("idor-mcp") call."""
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
-
-    def _exhausted(*a, **k):
-        raise srv.BudgetExceeded("Tier-2 budget exhausted (test)")
-    monkeypatch.setattr(srv, "_enforce_budget", _exhausted)
-
-    def _unreachable_fetch(*a, **k):
-        raise AssertionError("discover_from_openapi must refuse before ever calling http_probe.fetch")
-    monkeypatch.setattr(srv.http_probe, "fetch", _unreachable_fetch)
-
-    out = srv.discover_from_openapi("https://t.example/openapi.json")
-    assert "budget" in out.lower()
-
-
-def test_discover_from_graphql_enforces_tier2_budget(in_scope_engagement, monkeypatch, tmp_path):
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
-
-    def _exhausted(*a, **k):
-        raise srv.BudgetExceeded("Tier-2 budget exhausted (test)")
-    monkeypatch.setattr(srv, "_enforce_budget", _exhausted)
-
-    def _unreachable_fetch(*a, **k):
-        raise AssertionError("discover_from_graphql must refuse before ever calling http_probe.fetch")
-    monkeypatch.setattr(srv.http_probe, "fetch", _unreachable_fetch)
-
-    out = srv.discover_from_graphql("https://t.example/graphql")
-    assert "budget" in out.lower()
-
-
 def test_discover_from_openapi_recovers_endpoint_a_crawl_would_never_find(in_scope_engagement, monkeypatch):
     unlinked_spec = json.dumps({
         "paths": {

@@ -34,8 +34,8 @@ So the guarantee here is structural, not a promise in prose:
 
   * This module has NO mechanism to run, gate, skip, defer, or hard-block a
     TEST. It ranks human-DECISION escalations only. It never writes case state,
-    never calls a tool, never touches tool_resolver/job_runtime/scope_guard/
-    budget_guard (`test_module_has_no_write_or_tool_calls` asserts this
+    never calls a tool, never touches tool_resolver/job_runtime/scope_guard
+    (`test_module_has_no_write_or_tool_calls` asserts this
     structurally). The §11-A "never hard-block a novel test" invariant is
     untouched because there is nothing here capable of blocking a test.
 

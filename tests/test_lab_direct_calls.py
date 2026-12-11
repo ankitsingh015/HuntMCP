@@ -152,7 +152,7 @@ def test_direct_call(case, lab):
     assert case.check(res["output"]) == [], res["output"][:1500]
 
 
-def test_budget_and_audit_stay_on_during_direct_calls(lab):
+def test_audit_stays_on_during_direct_calls(lab):
     audit = os.path.join(lab["root"], lab_manifest.ENGAGEMENT_SLUG, "audit.jsonl")
     before = sum(1 for _ in open(audit)) if os.path.exists(audit) else 0
     case = next(c for c in lab_calls.CASES if c.capability == "idor-mcp.sweep_idor")
@@ -161,7 +161,8 @@ def test_budget_and_audit_stay_on_during_direct_calls(lab):
     assert res["gate"] == "allowed"
     lines = [json.loads(line) for line in open(audit)]
     assert len(lines) > before, "the audit log recorded nothing: audit guard bypassed?"
-    assert os.path.exists(os.path.join(lab["root"], lab_manifest.ENGAGEMENT_SLUG, "budget.json")), "budget guard not engaged"
+    # #180: the tool-call budget is gone -- a real Tier-2 call must not write budget.json.
+    assert not os.path.exists(os.path.join(lab["root"], lab_manifest.ENGAGEMENT_SLUG, "budget.json"))
 
 
 def test_global_pointer_is_never_touched(lab):

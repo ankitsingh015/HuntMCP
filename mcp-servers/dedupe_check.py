@@ -9,7 +9,7 @@ underlying bug -- this catches it before exploit-agent writes up a
 duplicate, rather than relying on the human reviewer to notice at
 report-review time.
 
-State is per-engagement, reset alongside engagement.yaml/budget.json/
+State is per-engagement, reset alongside engagement.yaml/
 work-registry.json.
 
 CLI usage (what exploit-agent runs via Bash right before finalizing a

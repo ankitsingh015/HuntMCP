@@ -17,9 +17,6 @@ import scope_check
 import scope_guard  # noqa: F401 -- kept as an attribute: tests and callers reach srv.scope_guard
 import state_change_oracle
 from audit_log import log_call as _log_call
-from budget_guard import BudgetExceeded
-from budget_guard import enforce as _enforce_budget
-from budget_guard import enforce_cem_finding as _enforce_cem_finding
 from mcp.server.fastmcp import FastMCP
 from redact import redact_text
 
@@ -375,7 +372,7 @@ def get_research_manifest(target: str) -> str:
 # task E1. Thin MCP wrappers over cem_engine.py (the pure algorithm) + the
 # case_store CEM CRUD (B2). The two senders (determinism_gate, run_counterfactual)
 # send real HTTP via http_probe.fetch and carry a `url` arg so the scope hook can
-# gate them once F1 adds "case-mcp" to TIER2_MCP_SERVERS. Budget + audit are
+# gate them once F1 adds "case-mcp" to TIER2_MCP_SERVERS. Audit is
 # wired inline in E2; CONFIRMED-state + success_signature guards in E3; content-
 # addressed evidence-hash linking + full audit/confounder capture in G1. E1
 # persists cem_trials rows as trials happen and one cem_verdicts row per
@@ -502,7 +499,7 @@ class PerturbationRefused(Exception):
     `{"error", "incomplete": true, "refused": "nonidempotent_perturbation"}`, no
     partial trial/verdict persisted, one audit line (`block="method"`). Distinct
     exception + distinct block so a state-change refusal is never confused with a
-    scope, budget, E3, or malformed-perturbation denial."""
+    scope, E3, or malformed-perturbation denial."""
 
 
 _REFUSED_NONIDEMPOTENT = "nonidempotent_perturbation"
@@ -552,7 +549,7 @@ def _record_trial_wire_evidence(finding_id: int, trial, captured_by: str = "cem_
     except at all, so a genuine exception here -- not just add_evidence()'s
     own {"error": ...} path -- would have aborted the ENTIRE trial-recording
     loop in determinism_gate()/run_counterfactual(), losing every remaining
-    already-budget-charged trial's result, not just its evidence hashes).
+    already-sent trial's result, not just its evidence hashes).
 
     trial.request/trial.response can carry real session secrets (a Cookie/
     Authorization header the operator configured for an authenticated CEM
@@ -615,8 +612,8 @@ def fetch_with_provenance(finding_id: int, url: str, method: str = "GET",
     evidence on `finding_id` -- the "manually confirm with curl, then
     there's no provenance" gap this closes. Prefer this over a raw Bash
     curl call whenever the request IS the evidence for a finding: this
-    tool enforces scope + the engagement-wide Tier-2 budget (same gates
-    every other real-request tool in this repo goes through) and attaches
+    tool enforces scope and writes the audit log (same gates every other
+    real-request tool in this repo goes through) and attaches
     the real request/response to `finding_id` the same way browser-mcp/
     oob-mcp/CEM's own wire evidence already does, via
     case-mcp's add_evidence() -- no separate add_evidence() call needed
@@ -630,7 +627,7 @@ def fetch_with_provenance(finding_id: int, url: str, method: str = "GET",
     scope-checked in-scope url onto an unchecked host.
     Returns the real status/headers/body (body truncated to 2000 chars --
     the FULL body is still in the recorded evidence, untruncated) plus the
-    two evidence hashes, or {"error": ...} if scope/budget refuses the
+    two evidence hashes, or {"error": ...} if scope refuses the
     request before it's ever sent."""
     try:
         hdrs = json.loads(headers) if headers.strip() else {}
@@ -645,12 +642,6 @@ def fetch_with_provenance(finding_id: int, url: str, method: str = "GET",
 
     tool_args = ["fetch_with_provenance", url, f"finding {finding_id}", method]
     start = time.monotonic()
-    try:
-        _enforce_budget("case-mcp")   # E2: engagement-wide Tier-2 cap, same chokepoint as every other sender
-    except BudgetExceeded as e:
-        _log_call("case-mcp", tool_args, returncode=None,
-                   duration_ms=(time.monotonic() - start) * 1000, block="budget")
-        return json.dumps({"error": f"Tier-2 budget exhausted: {e}", "incomplete": True})
 
     # Security-review finding (CONFIRMED): calling the raw fetch primitive
     # directly here (by name, bypassing _cem_fetch) would default to
@@ -725,7 +716,7 @@ def _scope_or_error(base_request: dict):
 
     Returns an error-JSON string to hand back to the caller, or None if the send
     is in scope. Runs before _sender_run / run_intervention, so a refusal sends
-    no HTTP, enforces no budget, and persists nothing."""
+    no HTTP and persists nothing."""
     target = base_request.get("url") if isinstance(base_request, dict) else None
     if not isinstance(target, str) or not target.strip():
         return json.dumps({"error":
@@ -807,7 +798,7 @@ def _scope_cb_or_error():
 # (clean early error, no _sender_run) and a per-trial `method_check` callback
 # (catches a future perturbation that rewrites the method). Both read the SAME
 # persisted `meta["nonidempotent_approval"]`; the approval is never a caller
-# argument. Refusal ordering per the plan: E3 -> UD-4 -> F1 scope -> F2 budget.
+# argument. Refusal ordering per the plan: E3 -> UD-4 -> F1 scope.
 
 
 def _nonidempotent_or_error(meta: dict):
@@ -844,55 +835,35 @@ def _make_method_cb(approval):
 
 
 # --- shared Tier-2 sender plumbing (E2; B-1 de-dup) ------------------------
-# The two CEM senders (determinism_gate, run_counterfactual) both: enforce the
-# Tier-2 budget before every real request, write exactly one audit line per
-# invocation, and turn a budget exhaustion into a graceful incomplete result
-# without persisting a partial run. That control flow lives here once, not
-# copy-pasted per sender -- so F2's per-finding request ceiling is a change to
-# `_make_budget_cb` alone.
+# The two CEM senders (determinism_gate, run_counterfactual) both write exactly
+# one audit line per invocation and turn a scope/method refusal into a graceful
+# incomplete result without persisting a partial run. That control flow lives
+# here once, not copy-pasted per sender.
 
 
-def _make_budget_cb(finding_id: int):
-    """The per-request budget check `cem_engine.run_intervention` calls before
-    every real HTTP request (E2 B-1: the single seam -- both senders build their
-    callback here, `finding_id` threaded through).
-
-    F2: the callback enforces BOTH budgets, per-finding FIRST:
-      1. `budget_guard.enforce_cem_finding(finding_id)` -- the per-finding CEM
-         request ceiling (`HUNTMCP_CEM_MAX_REQUESTS_PER_FINDING`). Checked first
-         so that once a finding is capped, further denied requests raise here
-         and never reach -- never nibble -- the shared engagement counter.
-      2. `budget_guard.enforce("case-mcp")` -- the engagement-wide Tier-2 cap
-         (E2, unchanged). Every request that actually fetches passes through it.
-    Either raising `BudgetExceeded` stops the arm before the next fetch;
-    `_sender_run` turns it into a graceful `incomplete` result with no partial
-    trial/verdict persisted (E2 T-2)."""
-    def _cb() -> None:
-        _enforce_cem_finding(finding_id)   # F2: per-finding ceiling (outer-protecting)
-        _enforce_budget("case-mcp")        # E2: engagement-wide cap
-
-    return _cb
+def _no_request_budget() -> None:
+    """`cem_engine.run_intervention`'s per-request `budget_cb`. #180 removed the
+    tool-call budget (engagement-wide and per-finding), so this does nothing; the
+    real per-request gates are the `scope_check` / `method_check` callbacks, and
+    the engine's own `max_trials` still bounds ddmin."""
 
 
 @contextmanager
 def _sender_run(tool_args: list[str]):
     """Wrap a Tier-2 CEM sender's `run_intervention` call(s). Times the block,
     writes exactly ONE `audit_log.log_call("case-mcp", tool_args, …)` on exit
-    (`block="budget"` for `BudgetExceeded`, `"scope"` for `ScopeDenied` (F3),
+    (`"scope"` for `ScopeDenied` (F3),
     `"method"` for `PerturbationRefused` (F3b/UD-4), `"error"` for a `ValueError`,
-    else `None`), swallows `BudgetExceeded` / `ScopeDenied` / `PerturbationRefused`
+    else `None`), swallows `ScopeDenied` / `PerturbationRefused`
     so the sender can emit a graceful `{"error", "incomplete": true}` result, and
     re-raises any `ValueError` (still audited) so the sender's own handler formats
-    it. Yields `{"budget_hit", "scope_hit", "method_hit"}` (each str|None) for the
+    it. Yields `{"scope_hit", "method_hit"}` (each str|None) for the
     sender to read after the block."""
     start = time.monotonic()
-    outcome = {"budget_hit": None, "scope_hit": None, "method_hit": None}
+    outcome = {"scope_hit": None, "method_hit": None}
     block = None
     try:
         yield outcome
-    except BudgetExceeded as e:
-        outcome["budget_hit"] = str(e)
-        block = "budget"
     except ScopeDenied as e:
         outcome["scope_hit"] = str(e)
         block = "scope"
@@ -969,7 +940,6 @@ def determinism_gate(finding_id: int, url: str, k: int = 0) -> str:
     `url` is only an audit/early-filter label for the PreToolUse hook; it does
     not need to (and for security must not be trusted to) match the real target.
 
-    `budget_guard.enforce("case-mcp")` runs before every real request and
     `audit_log.log_call(...)` writes one line per invocation, same as
     idor-mcp/server.py. Records each baseline trial. k defaults to the finding's
     stored k. determinism_status is returned but not yet written to cem_meta
@@ -1000,7 +970,7 @@ def determinism_gate(finding_id: int, url: str, k: int = 0) -> str:
     with _sender_run(["determinism_gate", url, f"finding {finding_id}", f"k={k}"]) as run:
         trials = cem_engine.run_intervention(
             meta["base_request"], cem_engine.Controls(), None, k,
-            _make_budget_cb(finding_id), sig, _cem_fetch,
+            _no_request_budget, sig, _cem_fetch,
             scope_check=scope_cb, method_check=method_cb,
         )
 
@@ -1022,11 +992,7 @@ def determinism_gate(finding_id: int, url: str, k: int = 0) -> str:
         "k": k,
         "throttled": throttled,
     }
-    if run["budget_hit"]:
-        case_store.cem_mark_incomplete(finding_id)   # F2: partial bundle flag
-        out["error"] = f"Tier-2 budget exhausted: {run['budget_hit']}"
-        out["incomplete"] = True
-    elif run["scope_hit"]:
+    if run["scope_hit"]:
         case_store.cem_mark_incomplete(finding_id)   # F3: perturbation resolved an out-of-scope URL
         out["error"] = run["scope_hit"]
         out["incomplete"] = True
@@ -1096,24 +1062,16 @@ def run_counterfactual(finding_id: int, url: str, condition_id: int, k: int = 0)
         with _sender_run(tool_args) as run:
             base_trials = cem_engine.run_intervention(
                 meta["base_request"], controls, None, k,
-                _make_budget_cb(finding_id), sig, _cem_fetch,
+                _no_request_budget, sig, _cem_fetch,
                 scope_check=scope_cb, method_check=method_cb,
             )
             pert_trials = cem_engine.run_intervention(
                 meta["base_request"], controls, perturb, k,
-                _make_budget_cb(finding_id), sig, _cem_fetch,
+                _no_request_budget, sig, _cem_fetch,
                 scope_check=scope_cb, method_check=method_cb,
             )
     except ValueError as e:  # perturbation could not be applied to a real trial (already audited)
         return json.dumps({"error": str(e)})
-    if run["budget_hit"]:
-        case_store.cem_mark_incomplete(finding_id)   # F2: partial bundle flag
-        return json.dumps({
-            "finding_id": finding_id,
-            "condition_id": condition_id,
-            "error": f"Tier-2 budget exhausted: {run['budget_hit']}",
-            "incomplete": True,
-        })
     if run["scope_hit"]:
         case_store.cem_mark_incomplete(finding_id)   # F3: perturbation resolved an out-of-scope URL
         return json.dumps({
@@ -1186,8 +1144,8 @@ def minimal_condition_sets(finding_id: int) -> str:
     over the conditions that classified `necessary` to recover 1-minimal condition
     set(s) + alternates + interactions with a completeness bound. Phase-1 E1 uses a
     stored-verdict predicate (a condition outside a set is droppable iff its
-    recorded verdict is `apparently_not_necessary`); live subset re-trials need the
-    budget guard (E2) and are deferred."""
+    recorded verdict is `apparently_not_necessary`); live subset re-trials are
+    deferred."""
     state, err = _load_cem_or_error(finding_id)
     if err:
         return err
@@ -1334,8 +1292,8 @@ def evidence_bundle(finding_id: int) -> str:
         audit_trail=[],
         k=k,
     )
-    # F2: surface whether a sender stopped this finding's CEM run early on a
-    # budget denial -- the bundle is then a partial (incomplete=1) artifact.
+    # Surface whether a sender stopped this finding's CEM run early on a
+    # scope/method refusal -- the bundle is then a partial (incomplete=1) artifact.
     bundle["incomplete"] = bool(meta["incomplete"])
     return json.dumps(bundle)
 
@@ -1350,7 +1308,7 @@ def run_cem_pipeline(finding_id: int, url: str, base_request: str, success_signa
 
     This adds NO CEM logic and NO request path of its own: it calls the existing
     tool functions, so each one's CONFIRMED guard, scope check (fail-fast and
-    per-trial), per-finding + engagement budget, audit line and read-only-method
+    per-trial), audit line and read-only-method
     gate (UD-4) apply exactly as when they are called one by one.
 
     The caller supplies the oracle (UD-3): `success_signature`, `base_request` and
@@ -1364,7 +1322,7 @@ def run_cem_pipeline(finding_id: int, url: str, base_request: str, success_signa
     condition), so the run stops after the gate and reports every condition as
     untested. A condition that cannot be applied (e.g. a path segment, which
     Phase-1 cannot drop) is recorded under `condition_errors` and the rest still
-    run. A budget/scope/method stop ends the loop and sets `incomplete`.
+    run. A scope/method stop ends the loop and sets `incomplete`.
 
     One-shot per finding, like define_conditions (a second call errors at
     define_conditions). To continue a run that stopped early, call
@@ -1374,7 +1332,7 @@ def run_cem_pipeline(finding_id: int, url: str, base_request: str, success_signa
     sequence finished, else "define_conditions"|"determinism_gate"|
     "run_counterfactual"), determinism_status, verdicts {condition: verdict},
     condition_errors, untested, incomplete (true when a sender refused or was cut
-    off -- CONFIRMED guard, scope, budget or method -- so no conclusion was
+    off -- CONFIRMED guard, scope or method -- so no conclusion was
     reached), minimal_condition_sets|null, evidence_bundle|null, plus `error`
     and/or `stop_reason` when the run stopped early}."""
     result = {

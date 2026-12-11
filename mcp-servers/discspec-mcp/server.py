@@ -26,8 +26,6 @@ import disc_spec  # noqa: E402
 import http_probe  # noqa: E402
 import scope_check  # noqa: E402
 from audit_log import log_call as _log_call  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
-from budget_guard import enforce as _enforce_budget  # noqa: E402
 from injection_boundary import quarantine as _quarantine  # noqa: E402
 
 try:
@@ -107,15 +105,9 @@ def discover_from_openapi(url: str) -> str:
     err = _scope_or_error(url, engagement)
     if err:
         return err
-    try:
-        _enforce_budget("discspec-mcp")
-    except BudgetExceeded as e:
-        return f"BLOCKED by Tier-2 budget: {e}"
-
     # This server bypasses job_runtime.start_job() entirely (a one-shot
-    # http_probe.fetch(), not a background job), so neither job_runtime's
-    # automatic audit logging nor its automatic budget enforcement ever
-    # runs for it -- both must be done explicitly here, same as idor-mcp
+    # http_probe.fetch(), not a background job), so job_runtime's
+    # automatic audit logging never runs for it -- it must be done explicitly here, same as idor-mcp
     # (the closest structural precedent: a one-shot http_probe.fetch()
     # caller with no job_runtime chokepoint of its own).
     start = time.monotonic()
@@ -153,11 +145,6 @@ def discover_from_graphql(url: str) -> str:
     err = _scope_or_error(url, engagement)
     if err:
         return err
-    try:
-        _enforce_budget("discspec-mcp")
-    except BudgetExceeded as e:
-        return f"BLOCKED by Tier-2 budget: {e}"
-
     start = time.monotonic()
     body = json.dumps({"query": disc_spec.GRAPHQL_INTROSPECTION_QUERY})
     result = http_probe.fetch(url, "POST", {"Content-Type": "application/json"}, body, _FETCH_TIMEOUT_S)

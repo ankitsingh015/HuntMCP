@@ -3,7 +3,7 @@
 minimal_condition_sets -> evidence_bundle) in a fixed, gated order. It adds no
 CEM logic and no new request path: every network call still goes through the
 unchanged determinism_gate/run_counterfactual senders, so their CONFIRMED
-guard, scope, budget, audit and read-only-method gates all still apply.
+guard, scope, audit and read-only-method gates all still apply.
 
 No real network -- http_probe.fetch is monkeypatched on the loaded server module.
 """
@@ -48,7 +48,6 @@ def _base(url=f"https://{IN_SCOPE}/doc/1"):
 def _isolate(monkeypatch, tmp_path):
     monkeypatch.setattr(engagement_paths, "ACTIVE_POINTER", str(tmp_path / ".no-active"))
     monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     eng = tmp_path / "engagement.yaml"
     eng.write_text(f"target: {IN_SCOPE}\nin_scope:\n  - {IN_SCOPE}\nout_of_scope: []\n")
@@ -255,15 +254,18 @@ def test_second_call_for_the_same_finding_is_refused(monkeypatch):
     assert len(calls) == sent
 
 
-def test_per_finding_budget_exhaustion_returns_partial_and_stops(monkeypatch):
-    monkeypatch.setenv("HUNTMCP_CEM_MAX_REQUESTS_PER_FINDING", "5")
+def test_mid_run_refusal_returns_partial_and_stops(monkeypatch):
+    # A per-trial refusal inside run_counterfactual (here: the perturbation
+    # rewrites the method to DELETE, which UD-4 refuses) stops the pipeline.
     calls = []
     monkeypatch.setattr(srv.http_probe, "fetch", _auth_gated_fetch(calls))
+    monkeypatch.setattr(srv, "_perturbation_for",
+                        lambda c: (lambda req: {**req, "method": "DELETE"}))
     out = _run(_confirmed_finding())
 
     assert out["incomplete"] is True
     assert out["stopped_at"] == "run_counterfactual"
-    assert len(calls) <= 5
+    assert len(calls) == 3 + 3  # gate (k) + the first condition's baseline arm (k); nothing after
     assert out["untested"]  # the loop stopped; later conditions were never run
 
 

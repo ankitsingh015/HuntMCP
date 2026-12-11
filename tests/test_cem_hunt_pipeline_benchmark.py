@@ -7,7 +7,7 @@ What this proves (and what it does not):
     (case, mode) the benchmark covers, the single-call pipeline reports the same
     determinism status, per-condition verdicts, condition errors and minimal sets
     as the tool-by-tool K1 harness (test_cem_benchmark._k1_conclusion), and
-    spends the same Tier-2 budget. Where it stops early (non-STABLE baseline) it
+    sends the same number of requests to the target. Where it stops early (non-STABLE baseline) it
     spends strictly less, and the skipped counterfactuals are ones K1 labelled
     `inconclusive` -- i.e. the early stop never hides a `necessary` conclusion.
   * FCCR == 0 -- the pipeline's own conclusions, joined through the protected
@@ -37,12 +37,6 @@ import test_cem_benchmark as K  # noqa: E402  reuse the K1/K2 harness verbatim
 from cem_benchmark_app import CemBenchmarkServer  # noqa: E402
 
 _K = 5
-
-
-def _calls(workdir) -> int:
-    """Tier-2 requests the senders actually charged, from the run's own ledger."""
-    with open(os.path.join(workdir, "budget.json")) as f:
-        return json.load(f)["calls"]
 
 
 def _pipeline_conclusion(case_id, mode, workdir):
@@ -95,7 +89,8 @@ def _pipeline_conclusion(case_id, mode, workdir):
 def runs(tmp_path_factory):
     """Every (case, mode) run ONCE through the pipeline and ONCE tool-by-tool, each
     in its own isolated workdir. key -> {"pipe": (concl, obs), "k1": (concl, obs),
-    "pipe_calls": int, "k1_calls": int}."""
+    "pipe_calls": int, "k1_calls": int} -- the call counts are the requests the
+    benchmark target itself logged."""
     out = {}
     for case_id, mode in K._K1_ALL:
         wd_p = tmp_path_factory.mktemp(f"pipe_{case_id}_{mode}")
@@ -104,7 +99,7 @@ def runs(tmp_path_factory):
         k1 = K._k1_conclusion(case_id, mode, str(wd_k))
         out[(case_id, mode)] = {
             "pipe": pipe, "k1": k1,
-            "pipe_calls": _calls(wd_p), "k1_calls": _calls(wd_k),
+            "pipe_calls": pipe[1]["server_requests"], "k1_calls": k1[1]["server_requests"],
         }
     return out
 
@@ -130,8 +125,7 @@ def test_pipeline_matches_tool_by_tool_or_stops_early_without_hiding_a_conclusio
         assert p_obs["verdicts"] == k_obs["verdicts"]
         assert set(p_obs["errors"]) == set(k_obs["errors"])
         assert p_obs["minimal_sets"] == k_obs["minimal_sets"]
-        assert r["pipe_calls"] == r["k1_calls"]
-        assert p_obs["server_requests"] == r["pipe_calls"]  # ledger == what the target saw
+        assert r["pipe_calls"] == r["k1_calls"]             # same requests on the target
     else:
         # Early stop is only ever the determinism gate on a non-STABLE baseline, it
         # spends strictly less, and everything it skipped is something K1 could only
@@ -144,7 +138,6 @@ def test_pipeline_matches_tool_by_tool_or_stops_early_without_hiding_a_conclusio
             set(k_obs["verdicts"]) | set(k_obs["errors"]))
         assert "necessary" not in k_obs["verdicts"].values()
         assert r["pipe_calls"] < r["k1_calls"]
-        assert p_obs["server_requests"] == r["pipe_calls"]
 
 
 def _aggregate(runs_by_key):

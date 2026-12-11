@@ -23,8 +23,8 @@ What this is, and is NOT:
 
 Design posture (same as P4-SIG's causal_signature.py / P2-TEL's telemetry.py):
   * A PURE ranking function over already-collected data.  `history` is injected;
-    the core does no I/O, no network, 0 hot-path -- it complements budget_guard,
-    never replaces it, and never makes a run/skip decision itself.
+    the core does no I/O, no network, 0 hot-path -- it is advisory only and
+    never makes a run/skip decision itself.
   * No new dependency (stdlib only).  Does NOT touch the frozen cem_engine.py.
   * `build_history_from_case_store()` is an optional, read-only, offline helper
     that aggregates per-vuln_class {trials, hits} from the findings table.  It is

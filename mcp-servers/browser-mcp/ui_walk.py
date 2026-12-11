@@ -40,7 +40,6 @@ import ui_walk_replay
 import ui_walk_sso
 import ui_walk_sso_logic as S
 import ui_walk_store
-from budget_guard import BudgetExceeded
 from endpoint_template import endpoint_template
 
 
@@ -580,7 +579,7 @@ class _Walker:
     async def _fall_back_direct(self, pw, auth: dict, refusal: _ProxyRefused) -> None:
         """The start page failed through the proxy: relaunch WITHOUT the proxy
         and WITHOUT ignore_https_errors. The next start-page visit is the one
-        (budget-charged) direct comparison load."""
+        (paced) direct comparison load."""
         self.mirror_active = False
         self._direct_comparison = True
         self.inv["burp_mirror"].update(active=False, reason=refusal.reason, detail=refusal.detail)
@@ -594,13 +593,11 @@ class _Walker:
         await self._open(**auth)
 
     # -- plumbing ------------------------------------------------------------
-    async def _budget(self) -> None:
+    async def _pace(self) -> None:
+        """Runs before every request the walker sends: stop once the wall-clock
+        limit is up, then wait the engagement's min_request_interval_s."""
         if time.monotonic() > self.deadline:
             raise _Stop("time_limit")
-        try:
-            browser_confirm._enforce_budget("browser-mcp")
-        except BudgetExceeded as e:
-            raise _Stop("budget_exhausted", str(e)) from e
         if self.delay:
             await asyncio.sleep(self.delay)
 
@@ -910,7 +907,7 @@ class _Walker:
         tmpl = rec["template"]
         self.cur_page = rec
         self.current_control = None
-        await self._budget()
+        await self._pace()
         try:
             resp = await page.goto(url, wait_until="domcontentloaded")
         except Exception as e:  # noqa: BLE001 -- e.g. a redirect to an out-of-scope host (SSO) was aborted
@@ -1071,7 +1068,7 @@ class _Walker:
                     # spec 2: never re-request a callback (its code is one-time)
                     rec["nav_error"] = "callback page: not re-requested"
                     break
-                await self._budget()
+                await self._pace()
                 try:
                     back = await page.goto(page_url, wait_until="domcontentloaded")
                 except Exception as e:  # noqa: BLE001 -- page no longer reachable: keep what we mapped
@@ -1092,10 +1089,10 @@ class _Walker:
             snap = await self._snapshot(page)
             absorb_inputs(snap, sig)
         if self.deadline - time.monotonic() > _DOM_MIN_LEFT_S and rec["auth_state"] != _SUSPECT:
-            # zero-traffic DOM sources (the window.name reload is a budget-charged GET), then the probe
+            # zero-traffic DOM sources (the window.name reload is a paced GET), then the probe
             try:
                 self._last_doc_resp = None
-                await self.recorder.plant_sources(page, page_url, rec, budget=self._budget)
+                await self.recorder.plant_sources(page, page_url, rec, pace=self._pace)
                 detail = await self._check_doc_block()   # the window.name reload, mirror mode only
                 if detail:
                     _mark_block(rec, detail)
@@ -1113,7 +1110,7 @@ class _Walker:
         page = self.page
         saved, self.cur_page = self.cur_page, None  # probe edges belong to no page
         try:
-            await self._budget()
+            await self._pace()
             resp = await page.goto(self.start_url, wait_until="domcontentloaded")
             await self._note_block(resp, self.start_url)   # counts toward the R12 streak; mirror mode only
             await self._settle(page, first=True)
@@ -1301,7 +1298,7 @@ class _Walker:
     async def _repeat_no_follow(self, url: str) -> str | None:
         if not self._repeat_url_ok(url):
             return None
-        await self._budget()
+        await self._pace()
         self.sso.data["repeats"] += 1
         ctx = await self._request_context(with_cookies=True)
         try:
@@ -1315,7 +1312,7 @@ class _Walker:
         page_url, sig = src.get("page"), src.get("control_signature")
         if not page_url or not sig or not self._repeat_url_ok(page_url):
             return None
-        await self._budget()
+        await self._pace()
         self.sso.data["repeats"] += 1
         page = self.page
         await page.goto(page_url, wait_until="domcontentloaded")
@@ -1357,7 +1354,7 @@ class _Walker:
                     break
 
     async def _discovery_get(self, url: str) -> tuple[int | None, dict | None]:
-        await self._budget()
+        await self._pace()
         self.sso.data["discovery_gets"] += 1
         ctx = await self._request_context(with_cookies=False)
         try:
@@ -1381,7 +1378,7 @@ def _default_delay() -> float:
         import scope_guard
 
         return float(scope_guard.load_engagement().min_request_interval_s or 0.0)
-    except Exception:  # noqa: BLE001 -- no engagement: no forced delay (scope+budget still apply)
+    except Exception:  # noqa: BLE001 -- no engagement: no forced delay (scope still applies)
         return 0.0
 
 

@@ -12,7 +12,7 @@ Order of defence, none of it optional:
   2. it refuses any URL/host-looking argument that is not loopback;
   3. scripts/hooks/scope_gate_hook.py runs first, exactly as Claude Code feeds
      it (exit 2 = blocked, the tool is then NOT called);
-  4. the server's own scope check, budget guard, rate floor and audit log run
+  4. the server's own scope check, rate floor and audit log run
      unchanged inside the tool.
 No server is ever called directly without 1-3.
 """

@@ -15,13 +15,6 @@ job_runtime = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(job_runtime)
 
 
-def _no_budget(monkeypatch):
-    # start_job() enforces budget_guard before launching -- irrelevant to
-    # what these tests check, and would otherwise touch the real (or
-    # active-engagement) budget.json.
-    monkeypatch.setattr(job_runtime, "_enforce_budget", lambda name: None)
-
-
 def _no_audit(monkeypatch):
     monkeypatch.setattr(job_runtime, "_log_call", lambda *a, **k: None)
 
@@ -29,8 +22,8 @@ def _no_audit(monkeypatch):
 def _bypass_sandbox(monkeypatch):
     """S5: these tests use a fake "tool_name" (sleep/echo/true) purely as a
     stand-in real binary to exercise start_job()/poll_job()'s own
-    lifecycle mechanics (immediate return, polling, timeout-kill, dedup,
-    budget-once-per-start) -- none of that is specific to sandboxing, which
+    lifecycle mechanics (immediate return, polling, timeout-kill, dedup)
+    -- none of that is specific to sandboxing, which
     has its own separate tests in test_sandbox_runner.py. None of these
     names are approved sandboxed tools (see sandbox_runner._TOOL_MAP --
     deliberately only real Tier-2 tools), so resolve `tool_name` directly
@@ -49,7 +42,6 @@ def _bypass_sandbox(monkeypatch):
 
 
 def test_start_job_returns_immediately_with_running_status(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     jobs = {}
     result = job_runtime.start_job("sleep", ["2"], max_wall_seconds=30, jobs=jobs)
@@ -62,7 +54,6 @@ def test_start_job_returns_immediately_with_running_status(monkeypatch):
 
 
 def test_start_job_threads_extra_hosts_through_to_build_argv(monkeypatch):
-    _no_budget(monkeypatch)
     captured = {}
 
     def _fake_build_argv(tool_name, args, scratch_dir, env, cwd=None,
@@ -85,7 +76,6 @@ def test_start_job_threads_extra_hosts_through_to_build_argv(monkeypatch):
 
 
 def test_poll_job_reports_running_before_completion(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     jobs = {}
     started = job_runtime.start_job("sleep", ["5"], max_wall_seconds=30, jobs=jobs)
@@ -99,7 +89,6 @@ def test_poll_job_reports_running_before_completion(monkeypatch):
 
 
 def test_poll_job_captures_stdout_once_finished(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     _no_audit(monkeypatch)
     jobs = {}
@@ -123,7 +112,6 @@ def test_poll_job_captures_stdout_once_finished(monkeypatch):
 
 
 def test_poll_job_pops_job_so_second_poll_reports_no_job(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     _no_audit(monkeypatch)
     jobs = {}
@@ -154,7 +142,6 @@ def test_start_job_subprocess_does_not_inherit_secret_env_vars(monkeypatch):
     is the actual chokepoint real engagements use, unlike run_tool()."""
     import json
 
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     _no_audit(monkeypatch)
     monkeypatch.setenv("HUNTMCP_TEST_FAKE_SECRET", "super-secret-value")
@@ -178,7 +165,6 @@ def test_start_job_subprocess_does_not_inherit_secret_env_vars(monkeypatch):
 
 
 def test_poll_job_kills_process_past_max_wall_seconds(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     _no_audit(monkeypatch)
     jobs = {}
@@ -194,7 +180,6 @@ def test_poll_job_kills_process_past_max_wall_seconds(monkeypatch):
 
 
 def test_start_job_missing_binary_raises_filenotfounderror(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     jobs = {}
     try:
@@ -206,7 +191,6 @@ def test_start_job_missing_binary_raises_filenotfounderror(monkeypatch):
 
 
 def test_list_jobs_reports_elapsed_time_and_no_destructive_side_effect(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     jobs = {}
     started = job_runtime.start_job("sleep", ["5"], max_wall_seconds=30, jobs=jobs)
@@ -224,7 +208,6 @@ def test_list_jobs_reports_elapsed_time_and_no_destructive_side_effect(monkeypat
 
 
 def test_list_jobs_flags_likely_abandoned_past_threshold(monkeypatch):
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     jobs = {}
     started = job_runtime.start_job("sleep", ["5"], max_wall_seconds=9999, jobs=jobs)
@@ -246,7 +229,6 @@ def test_poll_job_reaps_other_stale_sibling_jobs(monkeypatch):
     # temp files leaking) forever -- poll_job() on ANY job_id should also
     # sweep up other abandoned jobs in the same dict past their own
     # max_wall_seconds, not just the one being polled.
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     _no_audit(monkeypatch)
     jobs = {}
@@ -282,7 +264,6 @@ def test_poll_job_preserves_a_sibling_reaped_mid_poll_instead_of_losing_it(monke
     finding-bearing) timeout result instead of ever surfacing it. The
     reaped result must now be retrievable via a later poll_job() call on
     that exact job_id, not just silently gone."""
-    _no_budget(monkeypatch)
     _bypass_sandbox(monkeypatch)
     _no_audit(monkeypatch)
     jobs = {}
@@ -317,25 +298,6 @@ def test_poll_job_preserves_a_sibling_reaped_mid_poll_instead_of_losing_it(monke
         if other_id in jobs:
             jobs[other_id].proc.kill()
             jobs[other_id].proc.wait()
-
-
-def test_budget_is_enforced_exactly_once_per_start_job_not_per_poll(monkeypatch):
-    calls = []
-    monkeypatch.setattr(job_runtime, "_enforce_budget", lambda name: calls.append(name))
-    _no_audit(monkeypatch)
-    _bypass_sandbox(monkeypatch)
-    jobs = {}
-    started = job_runtime.start_job("true", [], max_wall_seconds=30, jobs=jobs)
-    job_id = started["job_id"]
-    assert calls == ["true"]
-
-    deadline = time.monotonic() + 5
-    result = job_runtime.poll_job(job_id, jobs)
-    while result["status"] == "running" and time.monotonic() < deadline:
-        result = job_runtime.poll_job(job_id, jobs)
-    # Polling (running or done) must never call budget_guard again --
-    # only the original start_job() call should have.
-    assert calls == ["true"]
 
 
 # ---- Thread-based jobs (start_thread_job/poll_thread_job/list_thread_jobs) --
@@ -404,20 +366,6 @@ def test_start_thread_job_passes_args_and_kwargs_through_to_fn():
     )
     final = _poll_thread_until_done(result["job_id"], jobs)
     assert final["value"] == "x-y-z"
-
-
-def test_start_thread_job_does_not_call_budget_guard_itself(monkeypatch):
-    # Unlike start_job() (which wraps exactly the one subprocess it
-    # charges for), start_thread_job()'s fn makes its own real run_tool()
-    # calls, each of which already enforces budget individually -- an
-    # extra charge here for the composite operation itself would inflate
-    # the count relative to actual external calls made.
-    calls = []
-    monkeypatch.setattr(job_runtime, "_enforce_budget", lambda name: calls.append(name))
-    jobs = {}
-    result = job_runtime.start_thread_job("watch-check", lambda: "ok", jobs)
-    _poll_thread_until_done(result["job_id"], jobs)
-    assert calls == []
 
 
 def test_list_thread_jobs_reports_elapsed_time_and_flags_abandoned():

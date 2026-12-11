@@ -3,7 +3,7 @@
 Two layers: black-box tests against the real loopback authz_target fixture
 (vulnerable AND patched, through the real http_probe.fetch), and scripted
 fetch_fn tests for the branches a fixture cannot reach deterministically
-(unstable owner baseline, shared authenticated content, gate/scope/budget
+(unstable owner baseline, shared authenticated content, gate/scope
 stops). The fixture's ground truth is independent of authz_diff.
 """
 import json
@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.join(ROOT, "tests", "fixtures", "authz_target"))
 import authz_diff  # noqa: E402
 import scope_guard  # noqa: E402
 from authz_app import ALICE, BOB, AuthzApp  # noqa: E402
-from budget_guard import BudgetExceeded  # noqa: E402
 from http_probe import FetchResult  # noqa: E402
 
 OWNER = {"Authorization": f"Bearer {ALICE}"}
@@ -233,7 +232,7 @@ def test_redirects_are_never_followed():
     assert s.calls and all(c["allow_redirects"] is False for c in s.calls)
 
 
-# --- scope / budget on every request --------------------------------------
+# --- scope on every request --------------------------------------
 
 def test_out_of_scope_step_url_sends_nothing(monkeypatch):
     monkeypatch.setattr(scope_guard, "load_engagement",
@@ -265,19 +264,6 @@ def test_metadata_ip_is_refused_by_the_default_scope_check():
     s = Script({})
     r = authz_diff.run_two_step(wf, O, B, fetch_fn=s)
     assert r.verdict == "BLOCKED" and s.calls == []
-
-
-def test_budget_is_consumed_per_request_and_exhaustion_stops_the_run():
-    n = []
-
-    def budget():
-        n.append(1)
-        if len(n) > 2:
-            raise BudgetExceeded("cap")
-
-    r, s = _run({("owner", S1): _step1("ref-A"), ("owner", S2_A): _ok('{"x": 1}')}, budget_cb=budget)
-    assert r.verdict == "BLOCKED" and "budget" in r.detail.lower()
-    assert len(s.calls) == 2
 
 
 # --- workflow / carried-id validation (SSRF + traversal hardening) ---------
@@ -448,14 +434,12 @@ def test_unicode_digit_path_segment_does_not_raise():
     assert authz_diff.extract_carried_id('{"a": [1]}', "a.²") is None
 
 
-@pytest.mark.parametrize("which", ["scope", "budget"])
-def test_a_gate_callback_crash_fails_closed_as_blocked_with_nothing_sent(which):
+def test_a_gate_callback_crash_fails_closed_as_blocked_with_nothing_sent():
     def crash(*a):
         raise OSError("disk full")
 
     s = Script({("owner", S1): _step1("ref-A")})
-    kw = {"scope_check": crash} if which == "scope" else {"budget_cb": lambda: crash()}
-    r = authz_diff.run_two_step(WF, O, B, fetch_fn=s, **kw)
+    r = authz_diff.run_two_step(WF, O, B, fetch_fn=s, scope_check=crash)
     assert r.verdict == "BLOCKED" and s.calls == []
 
 

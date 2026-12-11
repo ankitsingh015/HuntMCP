@@ -20,7 +20,7 @@ Safety (every item has a test):
     per-finding human approval object cem_engine uses ({methods, reason,
     authorized_by}); refused BEFORE any request is sent.
   - scope + outbound policy are checked before EVERY request (not once per
-    call); budget is consumed per request; redirects are never followed.
+    call); redirects are never followed.
   - the carried id comes from an untrusted response: it is restricted to a
     conservative charset before it goes into a URL, and the step-2 template
     must share step 1's origin with the placeholder outside the authority.
@@ -43,7 +43,6 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 import http_probe
 import scope_check as _scope
-from budget_guard import BudgetExceeded
 from cem_engine import (
     CEM_APPROVABLE_METHODS,
     CEM_READ_ONLY_METHODS,
@@ -77,7 +76,7 @@ MIN_TEXT_CHARS = 8  # same idea for a body that is not JSON
 
 
 class RequestBlocked(Exception):
-    """Raised by a scope_check / budget callback to stop the run before a request is sent."""
+    """Raised by a scope_check callback to stop the run before a request is sent."""
 
 
 @dataclass(frozen=True)
@@ -521,7 +520,7 @@ def make_default_scope_check() -> Callable[[str], None]:
 
 def run_two_step(wf: Workflow, owner_headers: dict[str, str], other_headers: dict[str, str], *,
                  fetch_fn: Callable | None = None, scope_check: Callable[[str], None] | None = None,
-                 budget_cb: Callable[[], None] | None = None, approval=None,
+                 approval=None,
                  timeout_s: float = http_probe.DEFAULT_TIMEOUT_S) -> AuthzResult:
     result = AuthzResult(verdict="ERROR")
     invalid = _validate_workflow(wf, owner_headers, other_headers, approval)
@@ -538,12 +537,8 @@ def run_two_step(wf: Workflow, owner_headers: dict[str, str], other_headers: dic
              body: str | None = None) -> http_probe.FetchResult:
         try:
             check_scope(url)
-            if budget_cb is not None:
-                budget_cb()
         except RequestBlocked as e:
             raise _Stop("BLOCKED", str(e)) from e
-        except BudgetExceeded as e:
-            raise _Stop("BLOCKED", f"budget exhausted: {e}") from e
         except Exception as e:  # a crashing gate must fail closed, never open
             raise _Stop("BLOCKED", f"gate error before request: {e.__class__.__name__}") from e
         try:
@@ -735,11 +730,11 @@ def matrix_error(wf: Workflow, owner_headers: dict, identities) -> str | None:
 
 
 def run_matrix(wf: Workflow, owner_headers: dict, identities, *, fetch_fn: Callable | None = None,
-               scope_check: Callable[[str], None] | None = None, budget_cb: Callable[[], None] | None = None,
+               scope_check: Callable[[str], None] | None = None,
                timeout_s: float = http_probe.DEFAULT_TIMEOUT_S) -> list[MatrixRow]:
     """The two-step oracle run once per declared identity against the owner's object. Read-only. A
     LEAKED result for an identity whose policy says it should have access is EXPECTED_ACCESS. One
-    scope resolver is shared by every row; a BLOCKED row (scope/budget/gate) stops the matrix."""
+    scope resolver is shared by every row; a BLOCKED row (scope/gate) stops the matrix."""
     err = matrix_error(wf, owner_headers, identities)
     if err:
         raise MatrixError(err)
@@ -747,7 +742,7 @@ def run_matrix(wf: Workflow, owner_headers: dict, identities, *, fetch_fn: Calla
     rows: list[MatrixRow] = []
     for ident in identities:
         result = run_two_step(wf, owner_headers, ident.headers, fetch_fn=fetch_fn, scope_check=check,
-                              budget_cb=budget_cb, timeout_s=timeout_s)
+                              timeout_s=timeout_s)
         verdict = "EXPECTED_ACCESS" if result.verdict == "LEAKED" and ident.should_have_access else result.verdict
         rows.append(MatrixRow(ident.name, ident.should_have_access, verdict, result))
         if result.verdict == "BLOCKED":

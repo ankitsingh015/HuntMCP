@@ -311,13 +311,13 @@ def test_list_checks_reports_running_job_then_empty_after_done(monkeypatch, tmp_
 
 
 # P2-SC (IMPLEMENTATION-TASK-TRACKER.md): watch.db was the one guard-adjacent
-# store still resolving a single flat data/watch.db path -- budget.json/
+# store still resolving a single flat data/watch.db path --
 # work-registry.json/findings-seen.json/engagement.yaml/audit.jsonl already
 # went through engagement_paths.resolve() so switching the active target
 # mid-session moves where THEIR state lives; watch.db silently didn't,
 # meaning two parallel-hunted targets would share one watch history. get_db()
 # now re-resolves fresh on every call (never a frozen import-time constant --
-# same reasoning as budget_guard.py's own DEFAULT_PATH comment) so a target
+# same reasoning as scope_guard.load_engagement's comment) so a target
 # switch via `engagement_paths.py set <target>` takes effect without
 # restarting this server process.
 def test_get_db_path_honors_override_env(monkeypatch, tmp_path):

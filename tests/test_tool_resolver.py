@@ -90,7 +90,6 @@ def test_resolve_tool_falls_back_to_bare_name_when_not_found():
 # ---------------------------------------------------------------------------
 
 def _dump_env_result(monkeypatch, extra_env: dict[str, str] | None = None):
-    monkeypatch.setattr("tool_resolver._enforce_budget", lambda name: None)
     monkeypatch.setattr("tool_resolver._log_call", lambda *a, **k: None)
     _bypass_sandbox_for_python3(monkeypatch)
     for k, v in (extra_env or {}).items():
@@ -133,7 +132,6 @@ def test_run_tool_respects_explicit_env_override(monkeypatch):
     kick in when env is absent or None, not clobber a real override,
     matching every other kwarg this function already defaults
     (capture_output, text, stdin)."""
-    monkeypatch.setattr("tool_resolver._enforce_budget", lambda name: None)
     monkeypatch.setattr("tool_resolver._log_call", lambda *a, **k: None)
     _bypass_sandbox_for_python3(monkeypatch)
     result = run_tool(
@@ -151,7 +149,6 @@ def test_run_tool_env_none_does_not_bypass_the_scrub(monkeypatch):
     -- kwargs.setdefault("env", ...) would NOT override an explicitly-passed
     env=None, silently skipping the S3 scrub entirely. A caller passing
     env=None must still get the scrubbed environment, not the raw one."""
-    monkeypatch.setattr("tool_resolver._enforce_budget", lambda name: None)
     monkeypatch.setattr("tool_resolver._log_call", lambda *a, **k: None)
     _bypass_sandbox_for_python3(monkeypatch)
     monkeypatch.setenv("HUNTMCP_TEST_FAKE_SECRET", "super-secret-value")
@@ -171,7 +168,6 @@ def test_run_tool_allowlist_includes_proxy_and_tls_trust_vars(monkeypatch):
     tools behind a corporate proxy / TLS-inspecting network silently loses
     that routing/trust after this environment scrub -- a real capability
     regression, not just hardening."""
-    monkeypatch.setattr("tool_resolver._enforce_budget", lambda name: None)
     monkeypatch.setattr("tool_resolver._log_call", lambda *a, **k: None)
     _bypass_sandbox_for_python3(monkeypatch)
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:8080")

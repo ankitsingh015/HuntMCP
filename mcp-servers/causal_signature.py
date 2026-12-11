@@ -60,8 +60,8 @@ pattern for analysis modules. It reads finding + CEM state through case_store's
 existing read APIs (`get_finding`, `cem_load_state`) and, for the multi-set
 reconstruction, reuses the FROZEN `cem_engine.find_alternate_condition_sets`
 VERBATIM (a direct call -- ddmin is never reimplemented here). It never calls a
-case_store WRITE function, never imports tool_resolver/job_runtime/scope_guard/
-budget_guard, defines no new table/column/migration, and holds no write path
+case_store WRITE function, never imports tool_resolver/job_runtime/scope_guard,
+defines no new table/column/migration, and holds no write path
 into CEM. `test_causal_signature.test_module_has_no_write_or_tool_calls` asserts
 this structurally, and `..._never_mutates_the_case_store` at runtime.
 """

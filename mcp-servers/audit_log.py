@@ -1,8 +1,7 @@
 """Structured audit log (Phase 2.8 backlog) -- every Tier-2 tool call,
 one JSON line, so a real engagement can be reviewed after the fact.
 
-Wired into tool_resolver.run_tool()'s shared chokepoint, same pattern as
-budget_guard.py. Appends to data/audit.jsonl (gitignored -- real target
+Wired into tool_resolver.run_tool()'s shared chokepoint. Appends to data/audit.jsonl (gitignored -- real target
 names/args are exactly what shouldn't be in git, on top of which this
 file can outlive the conversation it came from and get reviewed/shared
 later, unlike args that only ever flow through an agent's own context).

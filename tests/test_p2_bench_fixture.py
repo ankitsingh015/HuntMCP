@@ -62,7 +62,6 @@ def bench_env(tmp_path, monkeypatch):
     monkeypatch.setenv() lines copy-pasted across 14 test functions (found
     in review, 2026-09-23), mirroring test_cem_benchmark.py's own
     `cem_env` fixture for the same purpose."""
-    monkeypatch.setenv("HUNTMCP_BUDGET_PATH", str(tmp_path / "budget.json"))
     monkeypatch.setenv("HUNTMCP_AUDIT_LOG", str(tmp_path / "audit.jsonl"))
     return tmp_path
 

@@ -46,8 +46,7 @@ def _isolate_engagement_paths(monkeypatch, tmp_path):
     # Point the default at an ACTIVE throwaway target under tmp, not at "no
     # active target". With no active target, engagement_paths.resolve() falls
     # back to the BARE relative filename for any caller that passes no
-    # legacy_default (e.g. budget_guard/fanout resolve "budget.json" /
-    # "fanout-backoff.json"), and file_lock would then create the sidecar
+    # legacy_default (e.g. fanout resolves "fanout-backoff.json"), and file_lock would then create the sidecar
     # <name>.lock in the repo root (the process cwd) -- trading the live-dir
     # leak for a repo-root one. An active isolated target makes every default
     # resolution land in tmp/engagements/<slug>/..., so a default-path write

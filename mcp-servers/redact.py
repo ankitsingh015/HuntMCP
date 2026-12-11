@@ -2,7 +2,7 @@
 reviewable log -- currently wired into audit_log.log_call() (see its own
 import), so every Tier-2 tool call's logged args get this for free with
 zero per-caller changes, matching the "one shared chokepoint" pattern
-budget_guard.py/tool_resolver.py already use.
+tool_resolver.py already uses.
 
 Rule, deliberately narrow and shape/name-based, NOT entropy-based: redact
 a value when its KEY NAME looks like a secret (token=, api_key=, a

@@ -35,7 +35,6 @@ def walked(tmp_path_factory):
     with contextlib.ExitStack() as stack:
         mp = pytest.MonkeyPatch()
         stack.callback(mp.undo)
-        mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
         mp.setenv("HUNTMCP_UI_WALK_DIR", str(tmp_path_factory.mktemp("uw")))
         idp_login = MockIdP(interactive=True)
         stack.callback(idp_login.close)

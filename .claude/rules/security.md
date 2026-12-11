@@ -34,10 +34,9 @@ Preserve:
 - per-finding limits;
 - timeouts;
 - concurrency controls;
-- budget guards;
 - cleanup behavior.
 
-A security feature must not bypass existing rate or budget protections.
+A security feature must not bypass existing rate protections.
 
 ## Evidence
 Security conclusions must be based on actual evidence.

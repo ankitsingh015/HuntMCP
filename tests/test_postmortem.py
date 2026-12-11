@@ -216,7 +216,7 @@ def test_postmortem_module_has_no_write_or_tool_calls():
     for call in forbidden_write_calls:
         assert call not in src, f"postmortem.py must not call case_store write function {call!r}"
 
-    forbidden_modules = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard", "budget_guard"]
+    forbidden_modules = ["tool_resolver", "job_runtime", "subprocess", "Popen", "scope_guard"]
     for module in forbidden_modules:
         assert module not in src, f"postmortem.py must not reference {module!r} (tool/policy surface)"
 

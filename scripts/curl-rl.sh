@@ -14,7 +14,7 @@
 #
 # Still scope-gated exactly like raw curl: scripts/hooks/scope_gate_hook.py's
 # TIER2_BASH_TOOLS includes "curl-rl.sh" specifically so this wrapper gets
-# the same scope/budget/audit treatment curl/wget already get -- using a
+# the same scope/audit treatment curl/wget already get -- using a
 # differently-named binary must not be a way to silently skip that check.
 #
 # Response headers always go to a separate temp file via an added `-D`

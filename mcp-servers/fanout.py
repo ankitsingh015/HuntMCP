@@ -38,7 +38,6 @@ import time
 import uuid
 from typing import Callable, NamedTuple
 
-import budget_guard
 import job_runtime
 import work_registry
 # For test/integration isolation (e.g. a fixture-based e2e test), point the
@@ -56,7 +55,7 @@ import file_lock
 
 # Per-tool concurrency ceiling -- how many jobs for a given tool_name may be
 # in_flight at once across all callers sharing one `jobs` dict. Read once at
-# import, same convention as budget_guard.MAX_CALLS -- a mid-engagement env
+# import -- a mid-engagement env
 # change isn't a supported scenario.
 DEFAULT_CAPS: dict[str, int] = {
     "nuclei": int(os.getenv("HUNTMCP_FANOUT_MAX_NUCLEI", "5")),
@@ -70,10 +69,8 @@ COOLDOWN_SECONDS: int = int(os.getenv("HUNTMCP_FANOUT_COOLDOWN_SECONDS", "300"))
 # Hard ceiling on how many targets one start_batch() call may queue at once.
 # Concurrency is already bounded by DEFAULT_CAPS; this bounds queue DEPTH --
 # without it, a single oversized batch (e.g. an entire katana crawl pasted
-# into one `targets` string) could consume a large share of the whole
-# engagement's budget_guard.MAX_CALLS allowance in one tool call, with
-# nothing rejecting it up front (only BudgetExceeded mid-batch would
-# eventually stop it). Review finding, fixed here once so every batch tool
+# into one `targets` string) could launch hundreds of scans against the
+# target from one tool call, with nothing rejecting it up front. Review finding, fixed here once so every batch tool
 # built on this module gets it for free.
 MAX_BATCH_SIZE: int = int(os.getenv("HUNTMCP_FANOUT_MAX_BATCH_SIZE", "50"))
 
@@ -220,11 +217,7 @@ def _fill_slots(batch: _Batch, jobs: dict) -> None:
     propagate -- letting it propagate would both drop that target out of
     `results`/`in_flight` entirely (never reported) and abandon every
     other still-pending target in this call, since the exception would
-    unwind out of this whole loop. `budget_guard.BudgetExceeded`
-    specifically means the budget won't un-exceed itself mid-batch, so
-    once it fires every remaining pending target is drained straight into
-    `results` with the same `start_error` kind instead of retried one at
-    a time.
+    unwind out of this whole loop.
 
     The whole check-then-launch body runs under `_fill_slots_lock` -- see
     that lock's own module-level comment for why.
@@ -247,13 +240,6 @@ def _fill_slots(batch: _Batch, jobs: dict) -> None:
                 continue
             try:
                 started = job_runtime.start_job(batch.tool_name, jobs=jobs, **prepared)
-            except budget_guard.BudgetExceeded as e:
-                message = f"budget exceeded: {e}" if str(e) else "budget exceeded"
-                batch.results[target] = {"kind": "start_error", "error": message}
-                while batch.pending:
-                    leftover = batch.pending.pop(0)
-                    batch.results[leftover] = {"kind": "start_error", "error": message}
-                return
             except Exception as e:  # noqa: BLE001 -- any launch failure must not drop the target
                 batch.results[target] = {"kind": "start_error", "error": str(e)}
                 continue

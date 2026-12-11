@@ -22,7 +22,7 @@ Two distinct jobs:
    brand-new program) is logged to scope_log.jsonl as it's detected. This is
    deliberately the ONLY thing safe to run unattended/frequently -- actually
    recon'ing or scanning newly-discovered scope is a separate, deliberate,
-   budget-gated decision (see ARCHITECTURE.md's "Continuous bounty-scope
+   human-gated decision (see ARCHITECTURE.md's "Continuous bounty-scope
    discovery" section), not something this module triggers on its own.
 """
 

@@ -53,7 +53,7 @@ def _real_pointer() -> str:
 
 
 def run_env(work: str) -> dict[str, str]:
-    """The environment `claude` and every MCP server it spawns inherit. Nothing else is overridden: budget,
+    """The environment `claude` and every MCP server it spawns inherit. Nothing else is overridden:
     rate and parallel limits stay at the code defaults (a real engagement's)."""
     work = os.path.abspath(work)
     return {
@@ -217,17 +217,6 @@ def _usage_limit(work: str) -> str | None:
     return None
 
 
-def _budget_exhausted(edir: str) -> str | None:
-    """'call-budget:<used>/<max>' when the engagement's budget guard ran out (a limit, not a miss)."""
-    try:
-        with open(os.path.join(edir, "budget.json"), encoding="utf-8") as fh:
-            used = int((json.load(fh) or {}).get("calls") or 0)
-        cap = int(os.environ.get("HUNTMCP_MAX_TOOL_CALLS", "1000"))
-    except (OSError, ValueError, TypeError, AttributeError):
-        return None
-    return f"call-budget:{used}/{cap}" if cap > 0 and used >= cap else None
-
-
 def collect(work: str, *, start: float, end: float, exit_status: int, unhealthy: list[str] | None = None,
             engagements_root: str | None = None, reports_root: str | None = None) -> dict:
     """Copy the run's records into <work> under the standard names lab_evidence.write_from_run_dir reads, and
@@ -246,7 +235,7 @@ def collect(work: str, *, start: float, end: float, exit_status: int, unhealthy:
         _write(os.path.join(work, "case-export.json"), case_store.case_export(db))
     reports = reports_root or os.path.join(REPO, "data", "reports", SLUG)
     # A `timeout` stop or a rejected usage window is a limit, not a pass and not an agent miss.
-    limit_reason = ("wall-clock" if exit_status == 124 else _usage_limit(work)) or _budget_exhausted(edir)
+    limit_reason = "wall-clock" if exit_status == 124 else _usage_limit(work)
     run = {"start": _iso(start), "end": _iso(end), "sessions": [],       # sessions come from the stream
            "exit_status": exit_status,
            "limit_hit": limit_reason is not None,

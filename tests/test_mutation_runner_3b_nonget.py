@@ -38,7 +38,6 @@ def _scope(u):
 class Env:
     def __init__(self, tmp_path_factory, vulnerable=True, register_coupon=True, **app_kw):
         self.mp = pytest.MonkeyPatch()
-        self.mp.setattr(browser_confirm, "_enforce_budget", lambda *_a, **_k: {})
         self.dir = tmp_path_factory.mktemp("uw3bn")
         self.app = serve(vulnerable=vulnerable)
         self.sf = str(tmp_path_factory.mktemp("s") / "s.json")

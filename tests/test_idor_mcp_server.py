@@ -29,7 +29,6 @@ def test_sweep_idor_falls_back_to_session_context_when_object_ids_omitted(monkey
         )
 
     monkeypatch.setattr(idor_mcp_server.idor_sweep, "check_one_id", fake_check_one_id)
-    monkeypatch.setattr(idor_mcp_server, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(
         idor_mcp_server.session_context, "suggest_object_ids",
         lambda url, limit=50, db_path=None: ["4521"],
@@ -56,7 +55,6 @@ def test_sweep_idor_explicit_object_ids_skips_session_context_lookup(monkeypatch
         raise AssertionError("suggest_object_ids should not be called when object_ids is given")
 
     monkeypatch.setattr(idor_mcp_server.session_context, "suggest_object_ids", fail_if_called)
-    monkeypatch.setattr(idor_mcp_server, "_enforce_budget", lambda name: None)
     monkeypatch.setattr(
         idor_mcp_server.idor_sweep, "check_one_id",
         lambda *a, **k: idor_mcp_server.idor_sweep.IdVerdict(
