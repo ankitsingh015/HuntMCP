@@ -688,9 +688,10 @@ async def refresh_session(identity_label: str, slug: str | None = None) -> dict:
     policy = RenewalPolicy(engagement, list(ident.get("renewal_hosts") or []))
     if not app_url or not policy.in_scope(app_url):
         return human("no_app_url")
-    if (slug, label) in session_capture._live_captures:
+    window = session_capture.saved_live_window(label, slug)
+    if window is None and (slug, label) in session_capture._live_captures:
         return _summary(label, status="busy", refreshed=False, needs_human_login=False,
-                        message="a capture window is open for this identity")
+                        message="a capture (login) is in progress for this identity")
     rstate = _load_refresh_state(label)
     now = time.time()
     if rstate.get("day") == _today() and rstate.get("count", 0) >= MAX_RENEWALS_PER_DAY:
@@ -714,6 +715,11 @@ async def refresh_session(identity_label: str, slug: str | None = None) -> dict:
 
         session_file = session_file_for(label)
         whoami_url = ident.get("whoami_url") or None
+        if window is not None:
+            # #206: the human's capture window is still open and logged in (the
+            # profile is locked by it, so layer 1 cannot launch). The app keeps
+            # its own session fresh there: re-save from the window instead.
+            return await _resave_from_window(label, window, session_file, policy, whoami_url)
         with file_lock.locked(session_file):
             layer = "app"
             try:
@@ -758,6 +764,51 @@ async def refresh_session(identity_label: str, slug: str | None = None) -> dict:
                         access_expires_in_s=int(exp - time.time()) if exp else None)
     finally:
         lock.release()
+
+
+async def _resave_from_window(label: str, window, session_file: str, policy: RenewalPolicy,
+                              whoami_url: str | None) -> dict:
+    import session_tokens
+
+    try:
+        state, authorization = await session_capture.live_window_state(window)
+    except Exception as e:  # noqa: BLE001 -- window closed mid-read
+        return _summary(label, status="busy", refreshed=False, needs_human_login=False,
+                        message=f"could not read the open capture window ({type(e).__name__})")
+    if whoami_url and (not policy.in_scope(whoami_url) or not await asyncio.to_thread(
+            _whoami_ok, whoami_url, state["cookies"], authorization)):
+        return _summary(label, status="busy", refreshed=False, needs_human_login=False,
+                        reason="whoami_failed",
+                        message="the open capture window is no longer logged in -- ask the "
+                                "human to log in there and call finish_capture again")
+    # #233: the same verification finish_capture runs (auth cookie names,
+    # expected identity) -- the human may have switched accounts in the window
+    cfg = session_capture._capture_verify_cfg(window)
+    if cfg:
+        _who, _checks, problems = await asyncio.to_thread(
+            session_capture._verify_capture, label, state["cookies"], authorization,
+            whoami_url or (cfg.get("whoami_url") if isinstance(cfg.get("whoami_url"), str) else ""),
+            window.engagement, cfg, len(state["origins"]))
+        if problems:
+            return _summary(label, status="busy", refreshed=False, needs_human_login=False,
+                            reason="verification_failed",
+                            message="the open capture window no longer passes capture_verify "
+                                    "(" + "; ".join(problems) + ") -- not re-saved")
+    with file_lock.locked(session_file):
+        _write_private_json(session_file, state)
+        _update_identity(label, state, authorization)
+    exp = session_tokens.earliest_access_exp(state, authorization, after=time.time())
+    rstate = _load_refresh_state(label)
+    rstate.update(last_refresh=time.time(), last_layer="capture_window", needs_human_login=False,
+                  last_reason=None)
+    if exp:
+        rstate["access_exp"] = exp
+    _save_refresh_state(label, rstate)
+    _log_call("browser-mcp", ["refresh_session", label, "capture_window", "ok"], returncode=None,
+              duration_ms=0.0, block=None)
+    return _summary(label, status="refreshed", refreshed=True, layer="capture_window",
+                    needs_human_login=False,
+                    access_expires_in_s=int(exp - time.time()) if exp else None)
 
 
 __all__ = ["BUILTIN_IDP_PATTERNS", "RenewalPolicy", "route_decision", "LayerResult",

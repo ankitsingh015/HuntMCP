@@ -56,7 +56,7 @@ def test_start_capture_wrapper_passes_through_non_secret(monkeypatch):
 
 
 def test_finish_capture_wrapper_is_json(monkeypatch):
-    async def fake_finish(identity_label, slug=None, whoami_url=""):
+    async def fake_finish(identity_label, slug=None, whoami_url="", **kwargs):
         return {"identity": identity_label, "captured": True, "cookie_count": 2, "has_bearer": True, "whoami": {}}
 
     monkeypatch.setattr(cap_server.session_capture, "finish_capture", fake_finish)

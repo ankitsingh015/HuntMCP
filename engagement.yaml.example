@@ -58,3 +58,12 @@ notes: "1 req/s per host default; no DoS; no social engineering"
 # host.
 # scan_header_name: X-Bug-Bounty
 # scan_header_value: your-handle-or-program-id
+# Optional (#233). Post-capture verification for browser-mcp finish_capture:
+# a capture that fails it is NOT saved and its window stays open for the human
+# to fix. All keys optional; names only -- never put a cookie value here.
+# capture_verify:
+#   whoami_url: https://app.example.com/api/me   # must be in scope; 2xx = logged in
+#   auth_cookie_names: [session_id]              # must all be present
+#   whoami_fields: {user_id: data.personUuid, org: data.companyUuid}  # dotted paths
+#   expect:                                      # per roster label
+#     alice: {email: alice+bb@example.com}

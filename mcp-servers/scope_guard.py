@@ -185,6 +185,10 @@ class Engagement:
     # research_http.py so one-off probe scripts can't hammer the target. Optional;
     # 0.0 (default) means no forced delay (scope + audit still apply).
     min_request_interval_s: float = 0.0
+    # #233: optional post-capture verification for session_capture.finish_capture
+    # (whoami_url, auth_cookie_names, whoami_fields, expect{label: {...}}).
+    # Absent/malformed means only the built-in "anything captured at all" check.
+    capture_verify: dict = field(default_factory=dict)
 
 
 class NoEngagementFile(Exception):
@@ -234,6 +238,7 @@ def load_engagement(path: str | None = None) -> Engagement:
         authorized_on=data.get("authorized_on", ""),
         preauthorized_classes=data.get("preauthorized_classes", []) or [],
         min_request_interval_s=_coerce_interval(data.get("min_request_interval_s")),
+        capture_verify=data.get("capture_verify") if isinstance(data.get("capture_verify"), dict) else {},
     )
 
 
