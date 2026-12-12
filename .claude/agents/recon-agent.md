@@ -175,7 +175,8 @@ flags anything abandoned for 30+ minutes).
    params are NOT the surface; the rendered page and its real inputs are. For
    every in-scope app that has a UI, run `mcp__browser-mcp`
    `start_ui_walk(url, mode="map", session_file=<the identity's session>)` and
-   poll `check_ui_walk(job_id)`. It renders each page, lists every real input
+   poll `check_ui_walk(job_id)` (when that identity's capture window is open
+   the walk runs in a tab of that real window automatically). It renders each page, lists every real input
    (lazy/third-party iframes like a Marketo embed, modal- and tab-revealed
    fields, shadow DOM), clicks every control, and records the UI->API call each
    makes -- without sending anything state-changing. It also writes
