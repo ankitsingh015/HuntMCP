@@ -150,6 +150,15 @@ class _LiveCapture:
     # set once finish_capture has saved this window's session; the window is
     # then a kept-open logged-in window, not a login in progress.
     saved: bool = False
+    # Phase A live-window mode (browser-mcp live_window.py): the tabs the AI
+    # opened in this window (everything else is the human's), the AI's sticky
+    # observe/act tab, and the in-scope requests the human's own clicks sent.
+    ai_pages: set = field(default_factory=set)
+    walk_pages: set = field(default_factory=set)   # the subset a UI-walk drives (its own send policy)
+    agent_page: object = None
+    human_log: list = field(default_factory=list)
+    human_seq: int = 0
+    scope_notes: list = field(default_factory=list)
 
 
 # Reservation placeholder + registry of open captures, keyed by (slug, label),

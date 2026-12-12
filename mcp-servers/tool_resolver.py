@@ -84,6 +84,32 @@ def minimal_subprocess_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k in SUBPROCESS_ENV_ALLOWLIST}
 
 
+# Phase A: a Cloudflare bot check (managed challenge / "Just a moment..."
+# interstitial) is not something a scanner can or may get past. Detected
+# separately from "waf" so the caller is told to route the host through the
+# identity's live browser window instead of retrying or "bypassing" it.
+_CF_CHALLENGE_PATTERNS = [
+    re.compile(r"cf-mitigated:\s*challenge", re.I),
+    re.compile(r"<title>\s*Just a moment\.\.\.", re.I),
+    re.compile(r"/cdn-cgi/challenge-platform/", re.I),
+    # (not challenges.cloudflare.com alone: that is also an ordinary Turnstile widget on a form)
+    re.compile(r"cf_chl_opt|cf-chl-bypass", re.I),
+    re.compile(r"Attention Required! \| Cloudflare", re.I),
+]
+
+CF_ROUTE_HINT = (
+    "[CLOUDFLARE BOT CHECK -- this tool cannot pass it and must not try (no cf_clearance/cookie "
+    "copying, no bypass). Route tests on this host through an identity's LIVE browser window "
+    "instead: browser-mcp observe/act (the human solves the check once in the window) and "
+    "live_request for targeted replays.]"
+)
+
+
+def is_cf_challenge(output: str) -> bool:
+    """True when tool output shows a Cloudflare bot-check interstitial."""
+    return bool(output) and any(p.search(output) for p in _CF_CHALLENGE_PATTERNS)
+
+
 def classify_block(output: str) -> str | None:
     """Inspect tool stdout/stderr for a blocking signal. Returns 'rate_limit',
     'waf', or None. This is the only thing that should ever trigger a delay —

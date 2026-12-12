@@ -319,6 +319,15 @@ never being the only place data lives:
 
 ## Phase 1-2 — Recon
 
+**Live window (Phase A).** Once an identity is captured, its logged-in window
+stays open and is the default place for browser work: specialists use
+`observe` / `act` / `live_request` / `human_activity` and pass the identity's
+`session_file` or `identity_label` to render / screenshot / UI-walk so those
+run in a tab of that window. CAPTCHA / Cloudflare / 2FA there pause for the
+human and resume by themselves. A host whose scanners report
+"[CLOUDFLARE BOT CHECK" is tested through the window, never by copying
+cookies into scanners.
+
 11. Spawn `recon-agent` with the target and the engagement scope.
 12. On no live hosts, try alternate hosts (www., api.) and respawn.
 12.5. **Page-first (#164).** Recon must return a UI-walk inventory
