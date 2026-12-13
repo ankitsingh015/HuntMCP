@@ -25,6 +25,8 @@ REFRESH_BEFORE_EXP_S = 300
 AFTER_EXP_S = 5
 WARN_BEFORE_S = 48 * 3600
 _JITTER = 0.10
+# PR-B (A7): how often the open, saved capture windows are checked for "still logged in"
+WINDOW_CHECK_S = 300
 
 
 def _now() -> float:
@@ -44,6 +46,7 @@ class KeepAlive:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._jitter: dict[str, float] = {}
+        self._last_window_check = 0.0
 
     def _jittered_interval(self, label: str) -> float:
         if label not in self._jitter:
@@ -92,6 +95,12 @@ class KeepAlive:
                 pass
             finally:
                 self._running.discard(label)
+        if not self._stop.is_set() and self.now_fn() - self._last_window_check >= WINDOW_CHECK_S:
+            self._last_window_check = self.now_fn()
+            try:
+                check_windows(self.slug)
+            except Exception:  # noqa: BLE001 -- a health check never stops the loop
+                pass
         return done
 
     def _loop(self) -> None:
@@ -100,7 +109,7 @@ class KeepAlive:
             dues = [self.next_due(lb) for lb in self.labels
                     if not self._waiting_for_human(lb, R._load_refresh_state(lb))]
             wait = min(dues) - self.now_fn() if dues else 600
-            self._stop.wait(min(max(wait, 30), 600))
+            self._stop.wait(min(max(wait, 30), WINDOW_CHECK_S))
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="huntmcp-keepalive", daemon=True)
@@ -108,6 +117,54 @@ class KeepAlive:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def _open_windows(slug: str | None = None) -> list:
+    slug = session_capture._slug(slug)
+    return [live for (s, _label), live in list(session_capture._live_captures.items())
+            if s == slug and isinstance(live, session_capture._LiveCapture)
+            and live.saved and not live.closed]
+
+
+def _window_logged_in(live) -> bool | None:
+    """Is the open window still logged in? whoami (the identity's saved
+    whoami_url or the engagement's capture_verify.whoami_url, explicit scope
+    only, no redirects) with the window's own current cookies. None = cannot
+    tell (no whoami_url, window busy)."""
+    ident = R._load_identity(live.label) or {}
+    cfg = session_capture._capture_verify_cfg(live)
+    whoami_url = ident.get("whoami_url") or (cfg.get("whoami_url") if isinstance(cfg.get("whoami_url"), str)
+                                             else "")
+    if not whoami_url or not session_capture._explicit_in_scope(whoami_url, live.engagement):
+        return None
+    try:
+        state, authorization = asyncio.run(session_capture.on_window_loop(
+            live, lambda: session_capture.live_window_state(live)))
+    except Exception:  # noqa: BLE001 -- window closed / busy: no verdict this round
+        return None
+    try:
+        return bool(R._whoami_ok(whoami_url, state["cookies"], authorization))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def check_windows(slug: str | None = None) -> dict[str, str]:
+    """A7 window health watch: each open, saved capture window of this
+    engagement -> "logged_in" / "logged_out" (no verdict -> left out). A
+    window that turns logged out sends ONE desktop notification (again only
+    after it was seen logged in in between). Called from the keep-alive thread."""
+    out: dict[str, str] = {}
+    for live in _open_windows(slug):
+        verdict = _window_logged_in(live)
+        if verdict is None:
+            continue
+        new = "logged_in" if verdict else "logged_out"
+        if new == "logged_out" and live.health != "logged_out":
+            R.notify(f"HuntMCP: {live.label}'s window is logged out",
+                     "Log in again in that window (or let the agent log in), then finish_capture.")
+        live.health = new
+        out[live.label] = new
+    return out
 
 
 _keepalives: dict[str, KeepAlive] = {}
@@ -154,6 +211,7 @@ def session_health(labels: list[str] | None = None, slug: str | None = None) -> 
         labels = [i["label"] for i in session_capture.list_identities()]
     now = _now()
     rows = []
+    windows = {live.label: (live.health or "open") for live in _open_windows(slug)}
     for label in labels:
         try:
             session_capture._safe_label(label)
@@ -177,6 +235,6 @@ def session_health(labels: list[str] | None = None, slug: str | None = None) -> 
             access_expires_in_s=int(float(exp) - now) if exp else None,
             estimated_next_human_login=_iso(human_at), warning=warning,
             needs_human_login=bool(st.get("needs_human_login")),
-            reason=st.get("last_reason")))
+            reason=st.get("last_reason"), window=windows.get(label)))
     running = session_capture._slug(slug) in _keepalives
     return {"keepalive_running": running, "identities": rows}

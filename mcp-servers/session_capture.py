@@ -29,6 +29,8 @@ import json
 import os
 import re
 import secrets as _secrets
+import shutil
+import subprocess
 import time
 from dataclasses import dataclass, field
 
@@ -45,6 +47,7 @@ from browser_launch import (
     assert_dedicated_profile_dir,
     persistent_context_kwargs,
     resolve_executable_or_raise,
+    write_profile_badge,
 )
 
 DEFAULT_ROSTER_PATH = "~/.config/huntmcp/test-identities.yaml"
@@ -88,6 +91,9 @@ def list_identities(path: str | None = None) -> list[dict]:
             # #164: only an identity the human marked disposable may run the
             # UI-walk teardown's account-deletion test.
             "disposable": (entry or {}).get("disposable") is True,
+            # PR-B (A3): the agent may log this identity in itself
+            # (act(..., secret_ref="password")); never the ref or the value.
+            "auto_login": bool(_PASS_REF_RE.match(str((entry or {}).get("password_ref") or ""))),
         }
         for label, entry in identities.items()
     ]
@@ -110,6 +116,104 @@ def roster_entry(label: str, path: str | None = None) -> dict:
     return identities[label] or {}
 
 
+# ------------------------------------------- roster password (PR-B, A3)
+#
+# Every roster identity is a test-only account (user decision 2026-12-11), so
+# the agent may log any of them in by itself. The password lives only in the
+# user's `pass` store, named by the roster's `password_ref: pass:<entry>`. It is
+# read just-in-time with a FIXED argv (no shell, validated entry name), typed
+# in-process into a password field on the identity's own login host, and never
+# returned, logged, stored or put in a summary.
+
+_PASS_REF_RE = re.compile(r"^pass:([A-Za-z0-9_][A-Za-z0-9_.@+-]{0,63}"
+                          r"(?:/[A-Za-z0-9_][A-Za-z0-9_.@+-]{0,63}){0,7})$")
+
+
+class CredentialError(Exception):
+    """Raised with a non-secret message only."""
+
+
+def roster_password(label: str, path: str | None = None) -> str:
+    """The roster identity's test password via `pass show <entry>`. In-process
+    only -- callers must never return, log or persist it."""
+    _safe_label(label)
+    try:
+        entry = roster_entry(label, path)
+    except KeyError:
+        raise CredentialError(f"unknown identity label {label!r} -- not on the test-identity roster")
+    m = _PASS_REF_RE.match(str(entry.get("password_ref") or ""))
+    if not m:
+        raise CredentialError(f"identity {label!r} has no valid password_ref on the roster "
+                              "(expected e.g. password_ref: pass:huntmcp/" + label + ")")
+    exe = shutil.which("pass")
+    if not exe:
+        raise CredentialError("the `pass` password manager is not installed / not on PATH")
+    try:
+        r = subprocess.run([exe, "show", m.group(1)], capture_output=True, text=True, timeout=30,
+                           stdin=subprocess.DEVNULL, check=False)
+    except Exception as e:  # noqa: BLE001
+        raise CredentialError(f"`pass show` failed to run ({type(e).__name__})") from None
+    if r.returncode != 0:
+        raise CredentialError(f"`pass show` exited {r.returncode} for identity {label!r} "
+                              "(entry missing or the store is locked)")
+    first = next((ln for ln in r.stdout.splitlines() if ln.strip()), "")
+    if not first:
+        raise CredentialError(f"`pass show` returned an empty password for identity {label!r}")
+    return first.rstrip("\r\n")
+
+
+def _url_host(url) -> str:
+    from urllib.parse import urlsplit
+
+    try:
+        return (urlsplit(str(url or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def login_hosts(label: str, capture_login_url: str = "", engagement=None) -> set[str]:
+    """Hosts the roster password may be typed on for this identity: the
+    roster's optional login_url host and login_hosts list (e.g. the program's
+    SSO host for a test account), plus the capture's own login_url host when
+    it is explicitly in the engagement's scope."""
+    try:
+        entry = roster_entry(label)
+    except KeyError:
+        entry = {}
+    hosts = {_url_host(entry.get("login_url"))}           # human-written: trusted as is
+    hosts.update(h.strip().lower() for h in _str_list(entry.get("login_hosts")))
+    # the capture's login_url is chosen by the AGENT: it counts only when it is
+    # EXPLICITLY in scope (never via scope_guard's safe-test-host shortcut,
+    # which would let a loopback page the agent runs itself receive the password)
+    if engagement is not None and capture_login_url and _explicit_in_scope(capture_login_url, engagement):
+        hosts.add(_url_host(capture_login_url))
+    hosts.discard("")
+    return hosts
+
+
+# Roster fields that name the account a capture must be logged in as
+# (decision 9: a capture that verifies AND matches saves without the human gate).
+_ROSTER_EXPECT = (("expected_email", "email"), ("expected_user_id", "user_id"))
+
+
+def _expected_identity(label: str, cfg: dict) -> dict:
+    """Expected whoami fields for label: the engagement's
+    capture_verify.expect.<label> plus the roster's expected_email /
+    expected_user_id (the engagement value wins on a field set in both)."""
+    expect_all = cfg.get("expect") if isinstance(cfg, dict) else None
+    expect = dict(expect_all.get(label) or {}) if isinstance(expect_all, dict) and \
+        isinstance(expect_all.get(label), dict) else {}
+    try:
+        entry = roster_entry(label)
+    except (KeyError, ValueError):
+        entry = {}
+    for key, fld in _ROSTER_EXPECT:
+        value = entry.get(key) if isinstance(entry, dict) else None
+        if isinstance(value, (str, int)) and str(value).strip() and fld not in expect:
+            expect[fld] = value
+    return expect
+
+
 # --------------------------------------------------------------- capture core
 
 # Allow-listed keys for every agent-facing return value. _safe_summary() fails
@@ -121,6 +225,8 @@ _ALLOWED_SUMMARY_KEYS = frozenset({
     "status", "message", "error", "renewal_hosts",
     # #233/#206: verification verdict + completeness (names/yes-no only, never values)
     "verified", "checks", "problems", "window_open", "scope_warnings",
+    # PR-B: how the save was authorised ("identity_match" | "human_confirm")
+    "saved_by",
 })
 
 # Playwright cookie attributes carried into identities.json (solves the C2b
@@ -159,6 +265,18 @@ class _LiveCapture:
     human_log: list = field(default_factory=list)
     human_seq: int = 0
     scope_notes: list = field(default_factory=list)
+    # PR-B: the event loop that owns this window's Playwright objects (the
+    # keep-alive thread hands window reads to it), the login hosts armed for a
+    # login POST after the roster password was typed (host -> monotonic
+    # deadline), and the last window-health verdict ("", "logged_in",
+    # "logged_out").
+    loop: object = None
+    login_armed: dict = field(default_factory=dict)
+    health: str = ""
+    # values the agent typed via secret_ref in this window: kept IN MEMORY only
+    # so every snapshot from the window masks them even after a "show
+    # password" toggle turned the field into plain text. Never returned.
+    typed_secrets: set = field(default_factory=set, repr=False)
 
 
 # Reservation placeholder + registry of open captures, keyed by (slug, label),
@@ -540,13 +658,18 @@ def _verify_capture(label: str, cookies: list[dict], authorization: str | None,
             problems.append(f"whoami check failed ({shown}) -- the captured session is not "
                             "logged in (a 3xx usually means a redirect to the login page)")
 
-    expect_all = cfg.get("expect")
-    expect = expect_all.get(label) if isinstance(expect_all, dict) else None
-    if not isinstance(expect, dict) or not expect:
+    expect = _expected_identity(label, cfg)
+    expect_all = cfg.get("expect") if isinstance(cfg, dict) else None
+    engagement_expect = isinstance(expect_all, dict) and bool(expect_all.get(label))
+    if not expect:
         checks["identity"] = "not configured"
     elif not whoami_url:
         checks["identity"] = "not checked"
-        problems.append(f"capture_verify.expect.{label} is set but no whoami_url is configured")
+        # a roster expected_* is cross-engagement: without a whoami_url it simply
+        # cannot be checked (and the human gate stays); only an engagement's own
+        # capture_verify.expect demands a whoami_url
+        if engagement_expect:
+            problems.append(f"capture_verify.expect.{label} is set but no whoami_url is configured")
     elif not whoami:
         checks["identity"] = "not checked"
     else:
@@ -560,8 +683,9 @@ def _verify_capture(label: str, cookies: list[dict], authorization: str | None,
                 bad.append(str(fld))
         checks["identity"] = ("mismatch: " + ", ".join(bad)) if bad else "match"
         if bad:
-            problems.append("captured identity does not match capture_verify.expect."
-                            f"{label} ({', '.join(bad)}) -- wrong account in the window "
+            problems.append(f"captured identity does not match the expected identity for {label} "
+                            f"({', '.join(bad)}; capture_verify.expect / roster expected_*) -- wrong "
+                            "account in the window "
                             "(e.g. SSO sign-up vs email sign-up made two accounts)")
     return whoami, checks, problems
 
@@ -1020,6 +1144,11 @@ async def start_capture(identity_label: str, login_url: str, slug: str | None = 
     _live_captures[key] = _PENDING
     auth_by_host: dict = {}
     try:
+        # A5: window identity badge (profile name + theme colour), best-effort
+        write_profile_badge(profile_dir, identity_label, entry.get("color"))
+    except Exception:  # noqa: BLE001 -- a badge never blocks a capture
+        pass
+    try:
         p, context, page = await _launch_persistent(profile_dir)
     except Exception as e:
         _live_captures.pop(key, None)
@@ -1046,6 +1175,7 @@ async def start_capture(identity_label: str, login_url: str, slug: str | None = 
         p, context, page, fingerprint, auth_by_host, engagement,
         login_url, slug, identity_label, time.monotonic(), nav_hosts,
     )
+    live.loop = asyncio.get_running_loop()
 
     def _on_close(*_args) -> None:
         live.closed = True
@@ -1063,11 +1193,17 @@ async def start_capture(identity_label: str, login_url: str, slug: str | None = 
         "status": "open",
         "scope_warnings": scope_warnings,
         "message": (
-            f"Capture window open for {identity_label!r}. Log in by hand (captcha/2FA/SSO), "
-            f"then run in your OWN terminal:\n"
+            f"Capture window open for {identity_label!r}. "
+            + (f"The agent can log in itself: observe({identity_label!r}) / act(...) in this "
+               "window, typing the roster password with act(..., action='type', "
+               "secret_ref='password') -- CAPTCHA / 2FA stay with the human. "
+               if entry.get("password_ref") else "Log in by hand (captcha/2FA/SSO). ")
+            + "If the roster/engagement names this identity's expected account and the "
+              "engagement has a whoami_url, finish_capture saves by itself once the window "
+              "is logged in as that account. Otherwise the human runs in their OWN terminal:\n"
             f"  scripts/confirm-capture.sh {slug} {identity_label} {fingerprint}\n"
-            f"Call finish_capture({identity_label!r}) now: it waits for that confirmation "
-            "and captures as soon as it appears, so nobody has to tell the agent. "
+            f"Call finish_capture({identity_label!r}) now: it waits for either and captures as "
+            "soon as one is there, so nobody has to tell the agent. "
             + _NEVER_PASTE
         ),
     }
@@ -1077,16 +1213,71 @@ MAX_CONFIRM_WAIT_S = capture_confirm.CONFIRM_TTL_S
 _CONFIRM_POLL_S = 1.0
 
 
-async def _wait_for_confirmation(live: _LiveCapture, wait_s: float) -> bool:
-    """Poll for the human's confirm-capture.sh token for up to wait_s seconds
-    (the script itself is the gate; this only removes the "tell the agent I
-    ran it" step). Stops early if the window is closed."""
+_AUTO_VERIFY_EVERY_S = 3.0
+
+
+async def _auto_identity_ok(live: _LiveCapture) -> bool:
+    """Decision 9 (2026-12-12, replaces the confirm-capture.sh gate when it
+    applies): the window's in-scope session passes verification with no
+    problem AND whoami matches the identity's expected account (roster
+    expected_email / expected_user_id or capture_verify.expect). No expected
+    identity -> False (the human gate stays). Only the HUMAN-written
+    capture_verify.whoami_url is used here, never an agent-supplied one, so
+    the agent cannot pick an endpoint that echoes the expected account.
+    Leaves the identity verdict (names only) on live.last_identity_check."""
+    cfg = _capture_verify_cfg(live)
+    whoami_url = cfg.get("whoami_url") if isinstance(cfg.get("whoami_url"), str) else ""
+    if not whoami_url or not _expected_identity(live.label, cfg):
+        return False
+    cookies = _filter_cookies_in_scope(await live.context.cookies(), live.engagement)
+    authorization = _pick_authorization(live.auth_by_host, live.engagement)
+    try:
+        storage = _filter_storage_state(await live.context.storage_state(), live.engagement)
+    except Exception:
+        storage = {"origins": []}
+    _who, checks, problems = await asyncio.to_thread(
+        _verify_capture, live.label, cookies, authorization, whoami_url, live.engagement, cfg,
+        len(storage.get("origins") or []))
+    live.last_identity_check = checks.get("identity", "")
+    return not problems and checks.get("identity") == "match"
+
+
+async def _session_fingerprint(live: _LiveCapture) -> str:
+    """A hash of the window's in-scope cookies + sniffed Authorization (in
+    process only), so the auto identity check probes whoami only on change."""
+    cookies = _filter_cookies_in_scope(await live.context.cookies(), live.engagement)
+    raw = json.dumps([sorted((c.get("name") or "", c.get("value") or "") for c in cookies),
+                      _pick_authorization(live.auth_by_host, live.engagement) or ""])
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+async def _wait_for_confirmation(live: _LiveCapture, wait_s: float) -> str | None:
+    """Poll up to wait_s seconds for either the human's confirm-capture.sh
+    token ("human") or, when the identity has an expected account, a session
+    that verifies and matches it ("identity"). None on timeout / window
+    closed. Stops early if the window is closed."""
     deadline = time.monotonic() + max(0.0, min(float(wait_s or 0), MAX_CONFIRM_WAIT_S))
+    try:
+        every = max(_AUTO_VERIFY_EVERY_S, float(getattr(live.engagement, "min_request_interval_s", 0) or 0))
+    except (TypeError, ValueError):
+        every = _AUTO_VERIFY_EVERY_S
+    next_auto, last_seen = 0.0, None
     while True:
         if capture_confirm.verify_confirmation(live.slug, live.label, live.fingerprint):
-            return True
+            return "human"
+        if time.monotonic() >= next_auto and not live.closed:
+            next_auto = time.monotonic() + every
+            try:
+                # probe whoami only when the window's session actually changed
+                seen = await _session_fingerprint(live)
+                if seen != last_seen:
+                    last_seen = seen
+                    if await _auto_identity_ok(live):
+                        return "identity"
+            except Exception:  # noqa: BLE001 -- window busy/navigating: try again next round
+                pass
         if live.closed or time.monotonic() >= deadline:
-            return False
+            return None
         await asyncio.sleep(_CONFIRM_POLL_S)
 
 
@@ -1115,7 +1306,8 @@ async def finish_capture(identity_label: str, slug: str | None = None,
         await _close_live(live)
         return {"error": f"the capture window for {identity_label!r} was closed (by hand or a "
                          "browser crash) before it was saved -- call start_capture again"}
-    if not await _wait_for_confirmation(live, wait_s):
+    saved_by = await _wait_for_confirmation(live, wait_s)
+    if not saved_by:
         if _live_captures.get(key) is not live or live.closed:
             if _live_captures.get(key) is live:
                 _live_captures.pop(key, None)
@@ -1123,12 +1315,17 @@ async def finish_capture(identity_label: str, slug: str | None = None,
             return {"error": f"the capture window for {identity_label!r} was closed while "
                              "waiting for the human's confirmation -- call start_capture again"}
         cmd = f"scripts/confirm-capture.sh {live.slug} {identity_label} {live.fingerprint}"
+        ident = getattr(live, "last_identity_check", "")
+        why = (f" (automatic save not possible yet: identity check {ident})"
+               if ident and ident != "match" else "")
         if wait_s:
             return _safe_summary(identity_label, status="waiting_for_human", captured=False,
                                  window_open=True,
-                                 message=f"Still waiting for the human to run {cmd} in their OWN "
-                                         "terminal. Call finish_capture again to keep waiting.")
-        return {"error": "no fresh human confirmation for this capture -- run "
+                                 message=f"Still waiting{why}: either the window logs in as the "
+                                         "identity's expected account (saves by itself), or the "
+                                         f"human runs {cmd} in their OWN terminal. Call "
+                                         "finish_capture again to keep waiting.")
+        return {"error": "no fresh human confirmation for this capture" + why + " -- run "
                          f"{cmd} in your OWN terminal first (the agent cannot satisfy this "
                          "gate), or call finish_capture with wait_s to wait for it."}
     if _live_captures.get(key) is not live:
@@ -1147,7 +1344,9 @@ async def finish_capture(identity_label: str, slug: str | None = None,
     except Exception:
         storage = {"cookies": [], "origins": []}
     cfg = _capture_verify_cfg(live)
-    if not whoami_url and isinstance(cfg.get("whoami_url"), str):
+    if (saved_by == "identity" or not whoami_url) and isinstance(cfg.get("whoami_url"), str):
+        # an identity-match save is re-verified against the same human-written
+        # whoami_url that matched, never an agent-supplied one
         whoami_url = cfg["whoami_url"]
     saved_storage = _filter_storage_state(storage, live.engagement)
     whoami, checks, problems = await asyncio.to_thread(
@@ -1174,6 +1373,7 @@ async def finish_capture(identity_label: str, slug: str | None = None,
                                   verified=verified, verify_problems=problems)
     _write_identity(identity_label, entry, saved_storage)
     live.saved = True
+    live.login_armed.clear()   # the login is over: no more login-POST allowance
     # metadata only -- record_intake never stores the credential value itself, and
     # writes to its OWN intake-history file (no `path=` -- that param is its storage
     # path override, not the credential's location).
@@ -1190,11 +1390,26 @@ async def finish_capture(identity_label: str, slug: str | None = None,
     kept = (" The window stays open (close it with close_capture); silent renewal re-saves "
             "the session from it while it is open.") if keep_open else ""
     return _safe_summary(identity_label, status="saved" if verified else "saved_unverified",
+                         saved_by="identity_match" if saved_by == "identity" else "human_confirm",
                          captured=True, verified=verified, cookie_count=len(in_scope),
                          has_bearer=bool(authorization), whoami=_quarantine_whoami(whoami),
                          checks=checks, problems=problems, window_open=keep_open,
                          renewal_hosts=renewal_hosts, scope_warnings=scope_warnings,
                          message=f"{line}.{kept} {_NEVER_PASTE}")
+
+
+async def on_window_loop(live: _LiveCapture, make_coro):
+    """Run make_coro() on the event loop that owns the window's Playwright
+    objects (browser-mcp's main loop). The keep-alive runs on its own thread
+    with its own loop, where awaiting those objects directly would fail."""
+    loop = getattr(live, "loop", None)
+    try:
+        current = asyncio.get_running_loop()
+    except RuntimeError:
+        current = None
+    if loop is None or loop is current or loop.is_closed():
+        return await make_coro()
+    return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(make_coro(), loop))
 
 
 def saved_live_window(identity_label: str, slug: str | None = None):

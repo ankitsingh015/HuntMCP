@@ -62,6 +62,10 @@ def _isolate_engagement_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(engagement_paths, "ENGAGEMENTS_ROOT", str(root))
     monkeypatch.setenv("HUNTMCP_ACTIVE_POINTER", str(pointer))
     monkeypatch.setenv("HUNTMCP_ENGAGEMENTS_ROOT", str(root))
+    # PR-B: the roster now feeds capture verification (expected_email /
+    # expected_user_id) and auto-login (password_ref); no test may read the
+    # developer's REAL roster. A test that needs one sets its own path.
+    monkeypatch.setenv("HUNTMCP_TEST_IDENTITIES", str(isolated / "no-roster.yaml"))
     yield
 
 

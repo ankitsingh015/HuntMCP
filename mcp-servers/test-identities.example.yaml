@@ -15,11 +15,27 @@
 #  - mailbox is OPTIONAL and READ-ONLY (IMAP). It is only for reading OTP /
 #    verification / magic-link emails for THIS test account. Nothing here ever
 #    sends mail. Report emails stay 100% manual (you send them).
+#  - Auto-login (optional, per identity): password_ref names a `pass` entry
+#    (`pass insert huntmcp/<label>`). The agent types it ONLY into a password
+#    field on the identity's login host (the start_capture login_url host,
+#    login_url below, or login_hosts) and never sees the value. Roster = TEST
+#    accounts only. CAPTCHA / 2FA always stay with you.
+#  - expected_email / expected_user_id (optional): the account this label MUST
+#    be. With capture_verify.whoami_url in engagement.yaml, finish_capture saves
+#    by itself when whoami matches -- no confirm-capture.sh. Mismatch or not
+#    set: you confirm by hand as before.
+#  - color (optional, "#rrggbb"): the window's theme colour; default is a stable
+#    colour per label. The profile is also named "HuntMCP <label>".
 
 identities:
   xyz:
     note: "test account 1"
     profile_dir: "~/.config/huntmcp/browser-profiles/xyz"
+    # password_ref: "pass:huntmcp/xyz"
+    # expected_email: "xyz+bb@example.com"
+    # login_url: "https://app.example.com/login"
+    # login_hosts: ["sso.example.com"]
+    # color: "#1a73e8"
 
   adminvikram:
     note: "admin-role test account"

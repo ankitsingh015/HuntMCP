@@ -60,7 +60,8 @@ def test_mask_values_hides_typed_secrets_and_jwts():
     assert "SENTINELPW" not in out and jwt not in out and "[MASKED]" in out
 
 
-@pytest.mark.parametrize("bad", ["", "e", "x12", "e1234567", "e1 >> css=a", None, 3])
+@pytest.mark.parametrize("bad", ["", "e", "x12", "e1234567", "e1 >> css=a", None, 3, "f", "f2", "fe1",
+                                 "f1e1 >> css=a", "f1234567e1", "e1f2"])
 def test_check_ref_rejects_anything_but_eN(bad):
     with pytest.raises(LW.LiveWindowError):
         LW.check_ref(bad)
@@ -68,6 +69,7 @@ def test_check_ref_rejects_anything_but_eN(bad):
 
 def test_check_ref_accepts_eN():
     assert LW.check_ref("e12") == "e12"
+    assert LW.check_ref("f2e12") == "f2e12"      # Playwright's ref after a navigation / in a frame
 
 
 def test_split_headers_reports_what_a_page_cannot_send():

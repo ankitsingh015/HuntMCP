@@ -35,6 +35,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import redact
+import scan_headers
 import scope_guard
 import session_capture
 import session_refresh
@@ -49,8 +50,15 @@ MAX_WAIT_S = 900
 _POLL_S = 1.0
 _SETTLE_MS = 600
 _ACT_TIMEOUT_MS = 10000
+# PR-B (A3): after the roster password was typed on a login host, an AI tab's
+# non-GET to that host (the login POST, a follow-up MFA step) is let through
+# the state-change guard for this long.
+LOGIN_ARM_S = 60
+SECRET_REFS = ("password",)
 
-_REF_RE = re.compile(r"^e\d{1,6}$")
+# Playwright's aria refs: "e12", or "f2e12" once the tab navigated to a new
+# document / for an element inside a frame (the f<N> prefix names the frame).
+_REF_RE = re.compile(r"^(?:f\d{1,6})?e\d{1,6}$")
 ACTIONS = ("click", "type", "select", "press", "scroll", "navigate", "upload")
 _API_TYPES = frozenset({"document", "xhr", "fetch"})
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -227,7 +235,7 @@ def mask_values(text: str, values) -> str:
 
 def check_ref(ref: str) -> str:
     if not isinstance(ref, str) or not _REF_RE.match(ref):
-        raise LiveWindowError(f"invalid ref {ref!r} -- use a ref like 'e12' from observe()")
+        raise LiveWindowError(f"invalid ref {ref!r} -- use a ref like 'e12' / 'f2e12' from observe()")
     return ref
 
 
@@ -269,12 +277,21 @@ def live_for(identity_label: str):
     return live
 
 
-def require_live(identity_label: str):
+def require_live(identity_label: str, allow_login: bool = False):
+    """The identity's open, saved capture window. allow_login=True (observe /
+    act only) also accepts a window whose login is still in progress, so the
+    agent can log the identity in itself (A3) before finish_capture saves it."""
     try:
         live = live_for(identity_label)
+        if live is None and allow_login:
+            live = session_capture._live_or_none(identity_label, None)
     except ValueError as e:
         raise LiveWindowError(str(e)) from e
     if live is None:
+        if allow_login:
+            raise LiveWindowError(
+                f"no open capture window for {identity_label!r} -- start_capture first (then "
+                "observe/act can log in there; finish_capture saves it)")
         raise LiveWindowError(
             f"no open, saved capture window for {identity_label!r} -- start_capture + "
             "finish_capture first (the window stays open after saving)")
@@ -387,11 +404,13 @@ def _host(url: str) -> str:
 
 async def _register_ai_page(live, page) -> None:
     live.ai_pages.add(page)
+    page._hm_live = live
 
     def on_nav(frame) -> None:
         try:
             if frame.parent_frame is None:
                 url = frame.url or ""
+                _disarm_after_login(live, url)
                 if url.startswith("http") and not scope_guard.is_in_scope(url, live.engagement):
                     host = _host(url)
                     if host and host not in live.scope_notes:
@@ -442,6 +461,7 @@ async def ensure_ai_guard(live) -> None:
     """Install, once per window, the window-level route for AI tabs (and the
     popups they open): _state_change_route for those, untouched fallback for
     the human's tabs."""
+    _refresh_research_header(live)
     if getattr(live, "_ai_guard", False):
         return
     live._ai_guard = True
@@ -475,26 +495,83 @@ def _held(page) -> list:
     return held
 
 
+def _refresh_research_header(live) -> None:
+    """Decision 8 (PR-B): the program's researcher header (engagement.yaml
+    scan_header_name / scan_header_value -- the same one every scanner tool
+    already sends) for AI-tab requests. Re-read once per tool call, not per
+    request; an invalid config means no header (scan_headers' own rule)."""
+    try:
+        hdr = scan_headers.load_scan_header()
+    except Exception:  # noqa: BLE001
+        hdr = {}
+    live._research_hdr = hdr if hdr and "error" not in hdr else None
+
+
+def research_headers_for(live, url: str) -> dict:
+    """{name: value} for an in-scope url (scan_headers' destination boundary:
+    never sent to an out-of-scope host such as an IdP or CDN), else {}."""
+    hdr = getattr(live, "_research_hdr", None)
+    if not hdr:
+        return {}
+    try:
+        if not scope_guard.is_in_scope(url, live.engagement):
+            return {}
+    except ValueError:
+        return {}
+    return {hdr["name"]: hdr["value"]}
+
+
+async def _continue(live, route) -> None:
+    extra = research_headers_for(live, route.request.url)
+    if not extra:
+        await route.continue_()
+        return
+    headers = dict(await route.request.all_headers())
+    headers = {k: v for k, v in headers.items() if k.lower() not in {n.lower() for n in extra}}
+    headers.update(extra)
+    await route.continue_(headers=headers)
+
+
+def _disarm_after_login(live, url: str) -> None:
+    """An AI tab left the login page on an armed host (the login redirected
+    to the app): the login is over, so its state-change allowance ends."""
+    host = _host(url)
+    if host in (getattr(live, "login_armed", None) or {}) and not _is_login_page(live, url):
+        live.login_armed.pop(host, None)
+
+
+def take_login_arm(live, host: str) -> bool:
+    """True (and one use consumed) when host is armed for the login."""
+    arm = (getattr(live, "login_armed", None) or {}).get(host)
+    if not arm or time.monotonic() >= arm[0] or arm[1] <= 0:
+        return False
+    arm[1] -= 1
+    return True
+
+
 async def _state_change_route(live, page, route) -> None:
     """In-scope non-GET from an AI tab: sent only under the engagement's
-    one-time state_change grant; a payment-provider non-GET is never sent.
-    Everything else (any host, any GET) goes through untouched."""
+    one-time state_change grant -- or, for LOGIN_ARM_S after the agent typed
+    the roster password on that login host, as the login itself (A3). A
+    payment-provider non-GET is never sent. Everything else (any host, any
+    GET) goes through untouched, with the researcher header on in-scope hosts."""
     req = route.request
     try:
         method = req.method.upper()
         if method in _SAFE_METHODS:
-            await route.continue_()
+            await _continue(live, route)
             return
         host = _host(req.url)
         if L.is_payment_host(host):
             _held(page).append(f"{method} {host} (payment provider -- never sent)")
             await route.abort()
             return
-        if scope_guard.is_in_scope(req.url, live.engagement) and not ui_walk_grant.state_change_granted(host):
+        if scope_guard.is_in_scope(req.url, live.engagement) \
+                and not ui_walk_grant.state_change_granted(host) and not take_login_arm(live, host):
             _held(page).append(f"{method} {redact_url(req.url)}")
             await route.abort()
             return
-        await route.continue_()
+        await _continue(live, route)
     except Exception:  # noqa: BLE001 -- page closed mid-request
         try:
             await route.abort()
@@ -611,6 +688,36 @@ async def secret_values(page) -> list[str]:
     return values
 
 
+def typed_secrets_of(page) -> list[str]:
+    live = getattr(page, "_hm_live", None)
+    return list(getattr(live, "typed_secrets", None) or [])
+
+
+_SHOWS_VALUE_JS = """(values) => {
+  const hit = (root) => {
+    for (const el of root.querySelectorAll('input, textarea')) if (values.includes(el.value)) return true;
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot && hit(el.shadowRoot)) return true;
+    return false;
+  };
+  return hit(document);
+}"""
+
+
+async def shows_typed_secret(page) -> bool:
+    """True when a typed roster password sits in any field of the page (a
+    screenshot would show it if the field is not a masked password input)."""
+    values = typed_secrets_of(page)
+    if not values:
+        return False
+    for frame in page.frames:
+        try:
+            if await frame.evaluate(_SHOWS_VALUE_JS, values):
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
 async def snapshot(page) -> str:
     """Accessibility tree with refs (Playwright mode='ai'), password / OTP
     field values masked, truncated."""
@@ -618,7 +725,7 @@ async def snapshot(page) -> str:
         text = await page.aria_snapshot(mode="ai")
     except Exception as e:  # noqa: BLE001
         return f"(no accessibility snapshot: {type(e).__name__})"
-    text = mask_values(text, await secret_values(page))
+    text = mask_values(text, [*await secret_values(page), *typed_secrets_of(page)])
     if len(text) > SNAPSHOT_MAX_CHARS:
         text = text[:SNAPSHOT_MAX_CHARS] + "\n... [truncated]"
     return text
@@ -647,10 +754,92 @@ def _check_upload_path(path: str) -> str:
     return real
 
 
-async def act(live, page, action: str, ref: str = "", value: str = "") -> str:
+_PW_FIELD_JS = """(el) => ({
+  tag: el.tagName.toLowerCase(),
+  type: (el.getAttribute('type') || '').toLowerCase()
+})"""
+_LOGIN_PAGE_RE = L._LOGIN_PATH_RE
+LOGIN_ARM_MAX_REQUESTS = 3
+
+
+def _is_login_page(live, url: str) -> bool:
+    """A login page: a login-like path, or the capture's / roster's login_url path."""
+    path = urlsplit(url).path or "/"
+    if _LOGIN_PAGE_RE.search(path):
+        return True
+    paths = {urlsplit(live.login_url or "").path or "/"}
+    try:
+        roster_url = session_capture.roster_entry(live.label).get("login_url")
+        if roster_url:
+            paths.add(urlsplit(str(roster_url)).path or "/")
+    except (KeyError, ValueError):
+        pass
+    return path in paths
+
+
+async def type_secret(live, page, ref: str, secret_ref: str) -> str:
+    """A3 auto-login: type the identity's roster password (from `pass`) into
+    the password field `ref` -- only an <input type=password>, only in a
+    frame whose URL (read by Playwright, never by page JS) is on one of the
+    identity's login hosts. The value is read in-process just before typing,
+    never returned, logged or put in an error, and masked in every later
+    snapshot of this window. On a login page (or while the window's login is
+    still in progress) the host is armed: up to LOGIN_ARM_MAX_REQUESTS
+    non-GETs to it within LOGIN_ARM_S pass the state-change guard as the login."""
+    if secret_ref not in SECRET_REFS:
+        raise LiveWindowError(f"unknown secret_ref {secret_ref!r}; expected one of {', '.join(SECRET_REFS)}")
+    loc = page.locator(f"aria-ref={check_ref(ref)}")
+    try:
+        handle = await loc.element_handle(timeout=_ACT_TIMEOUT_MS)
+        frame = await handle.owner_frame()
+        frame_url = frame.url if frame is not None else ""
+        info = await handle.evaluate(_PW_FIELD_JS)
+    except Exception as e:  # noqa: BLE001
+        raise LiveWindowError(f"could not find {ref} ({type(e).__name__}) -- observe() again") from None
+    if info.get("tag") != "input" or info.get("type") != "password":
+        raise LiveWindowError(f"refused: secret_ref='password' is typed only into a password field "
+                              f"(<input type=password>); {ref} is a {info.get('tag')}"
+                              f"{'[type=' + info['type'] + ']' if info.get('type') else ''}")
+    host = _host(frame_url)
+    allowed = session_capture.login_hosts(live.label, live.login_url, live.engagement)
+    if host not in allowed:
+        raise LiveWindowError(f"refused: {host or '(no host)'} is not a login host for {live.label!r} "
+                              f"(allowed: {', '.join(sorted(allowed)) or 'none'}; add it to the roster's "
+                              "login_url / login_hosts if this is the identity's real login page)")
+    try:
+        password = await asyncio.to_thread(session_capture.roster_password, live.label)
+    except session_capture.CredentialError as e:
+        raise LiveWindowError(str(e)) from None
+    live.typed_secrets.add(password)
+    try:
+        await handle.fill(password, timeout=_ACT_TIMEOUT_MS)
+        if await handle.evaluate(_PW_FIELD_JS) != info:      # the page swapped the field meanwhile
+            await handle.fill("", timeout=_ACT_TIMEOUT_MS)
+            raise LiveWindowError(f"refused: {ref} stopped being a password field while typing -- cleared")
+    except LiveWindowError:
+        raise
+    except Exception as e:  # noqa: BLE001 -- never echo the exception text (could quote the value)
+        raise LiveWindowError(f"could not type into {ref} ({type(e).__name__})") from None
+    finally:
+        password = None
+    if not live.saved or _is_login_page(live, frame_url):
+        live.login_armed[host] = [time.monotonic() + LOGIN_ARM_S, LOGIN_ARM_MAX_REQUESTS]
+        return f"typed {live.label}'s roster password into {ref} (value never shown); login POST allowed"
+    live.login_armed.pop(host, None)
+    return (f"typed {live.label}'s roster password into {ref} (value never shown). Not a login page: "
+            "a state-changing request it triggers still needs the state_change grant")
+
+
+async def act(live, page, action: str, ref: str = "", value: str = "", secret_ref: str = "") -> str:
     """Perform one action in the agent tab. Returns a short non-secret note."""
     if action not in ACTIONS:
         raise LiveWindowError(f"unknown action {action!r}; expected one of {', '.join(ACTIONS)}")
+    if secret_ref:
+        if action != "type":
+            raise LiveWindowError("secret_ref works only with action='type'")
+        if value:
+            raise LiveWindowError("pass either value or secret_ref, not both")
+        return await type_secret(live, page, ref, secret_ref)
     if action == "navigate":
         entry_scope_check(live, value)
         if L.is_mutating_get_url(value):
