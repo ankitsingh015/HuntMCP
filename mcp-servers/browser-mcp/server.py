@@ -76,6 +76,7 @@ from urllib.parse import urlsplit
 
 import browser_confirm
 import job_runtime
+import live_window
 import mutation_runner
 import session_capture
 import session_keepalive
@@ -151,7 +152,8 @@ async def check_js_execution(url: str, marker: str, wait_ms: int = 2000,
 async def render_dom(url: str, wait_selector: str = "", cookie_header: str = "",
                       bearer_token: str = "", local_storage: dict[str, str] | None = None,
                       session_file: str = "",
-        session_storage: dict[str, str] | None = None) -> str:
+        session_storage: dict[str, str] | None = None, identity_label: str = "",
+        wait_s: int = live_window.DEFAULT_WAIT_S) -> str:
     """Return the fully rendered (post-JS) HTML for url, for comparison
     against the raw HTTP response -- surfaces client-side-injected content,
     DOM clobbering, and anything a plain curl would never show. Truncated
@@ -159,15 +161,28 @@ async def render_dom(url: str, wait_selector: str = "", cookie_header: str = "",
     session_file to render this as a logged-in user -- also how to do a
     role-diff IDOR check: call this once per role's own session_file (or
     credentials) and compare the two results yourself. Requires scope-gate
-    clearance first (Tier-2)."""
-    r = await browser_confirm.render_dom(
-        url, wait_selector=wait_selector or None,
-        cookie_header=cookie_header or None,
-        bearer_token=bearer_token or None,
-        local_storage=local_storage or None,
-        session_file=session_file or None,
-        session_storage=session_storage or None,
-    )
+    clearance first (Tier-2).
+    LIVE-WINDOW MODE (default): with identity_label -- or the session_file of
+    a roster identity -- whose capture window is open, the page renders in a
+    new tab of that real logged-in window (closed afterwards); a CAPTCHA /
+    Cloudflare check / 2FA there pauses for the human (up to wait_s), then
+    continues by itself. An explicit cookie_header/bearer_token renders
+    headless as before."""
+    live = _live_target(identity_label, session_file, cookie_header, bearer_token)
+    if isinstance(live, str):
+        return live
+    if live is not None:
+        r = await _live_render(live, url, wait_selector, wait_s)
+        _log_live("render_dom", live.label, url)
+    else:
+        r = await browser_confirm.render_dom(
+            url, wait_selector=wait_selector or None,
+            cookie_header=cookie_header or None,
+            bearer_token=bearer_token or None,
+            local_storage=local_storage or None,
+            session_file=session_file or None,
+            session_storage=session_storage or None,
+        )
     if r["error"]:
         return f"Browser error: {r['error']}"
     html = r["html"] or ""
@@ -178,7 +193,7 @@ async def render_dom(url: str, wait_selector: str = "", cookie_header: str = "",
     # never show." That is fully target-controlled free text reaching
     # agent-visible output -- quarantine it, same as oob-mcp's raw
     # callback-request/response fields.
-    output = f"Title: {r['title']}\n\n{_quarantine(truncated, source_label='rendered page HTML')}"
+    output = f"Title: {r['title']}{_notes(r)}\n\n{_quarantine(truncated, source_label='rendered page HTML')}"
     # C1a: this navigation's real HTTP status + final (post-redirect) URL,
     # shaped exactly as case_store._validate_provenance() requires for
     # class="wire" -- an agent can paste this straight into case-mcp's
@@ -323,7 +338,8 @@ async def screenshot(url: str, wait_ms: int = 1000, cookie_header: str = "",
                       bearer_token: str = "", local_storage: dict[str, str] | None = None,
                       session_file: str = "",
                       session_storage: dict[str, str] | None = None,
-                      as_base64: bool = False) -> str:
+                      as_base64: bool = False, identity_label: str = "",
+                      wait_s: int = live_window.DEFAULT_WAIT_S) -> str:
     """Screenshot url -- visual comprehension of the page AND visual PoC
     evidence for a report's "screenshot + PoC" requirement. Default (#164):
     saves a size-capped JPEG (1280 wide, max 4000px tall) under the
@@ -333,7 +349,23 @@ async def screenshot(url: str, wait_ms: int = 1000, cookie_header: str = "",
     `data:image/png;base64,...` string unchanged (too large to view inline;
     kept for existing consumers). Pass cookie_header/bearer_token/
     local_storage/session_storage/session_file for a logged-in-only view.
-    Requires scope-gate clearance first (Tier-2)."""
+    Requires scope-gate clearance first (Tier-2).
+    LIVE-WINDOW MODE (default): same rule as render_dom -- an identity_label
+    or roster session_file with an open capture window screenshots a new tab
+    of that real window (JPEG file only)."""
+    live = None if as_base64 else _live_target(identity_label, session_file, cookie_header, bearer_token)
+    if isinstance(live, str):
+        return live
+    if live is not None:
+        r = await _live_screenshot(live, url, wait_ms, wait_s)
+        _log_live("screenshot", live.label, url)
+        if r["error"]:
+            return f"Browser error: {r['error']}"
+        provenance = {"class": "wire", "captured_by": "browser-mcp", "method": "GET",
+                      "url": r.get("final_url") or url, "status": r.get("status")}
+        return (f"Screenshot saved: {r['path']} ({r['width']}x{r['height']} JPEG, live window). "
+                f"View it with Read.{_notes(r)}\n\nProvenance (for case-mcp add_evidence): "
+                f"{json.dumps(provenance)}")
     if as_base64:
         r = await browser_confirm.screenshot_base64(
             url, wait_ms=wait_ms,
@@ -446,7 +478,16 @@ async def start_capture(identity_label: str, login_url: str) -> str:
     HUMAN must run in their own terminal; then call finish_capture. The
     per-identity persistent profile reuses an SSO login across captures.
     Requires scope-gate clearance first (Tier-2)."""
-    return json.dumps(await session_capture.start_capture(identity_label, login_url), indent=2)
+    result = await session_capture.start_capture(identity_label, login_url)
+    if result.get("status") == "open":
+        # Phase A: the human's clicks in this window become leads (human_activity)
+        live = session_capture._live_or_none(identity_label, None)
+        if live is not None:
+            try:
+                live_window.attach_human_recorder(live)
+            except Exception:  # noqa: BLE001 -- lead recording is best-effort, never breaks a capture
+                pass
+    return json.dumps(result, indent=2)
 
 
 @app.tool()
@@ -512,6 +553,253 @@ async def capture_oauth_redirect(identity_label: str, start_url: str, callback_h
 
 
 
+# ------------------------------------------ live-window mode (Phase A)
+# The AI works INSIDE an identity's open, saved capture window: its own tabs,
+# the window's real cookies / clearances / fingerprint. No in-window scope
+# block (out-of-scope hops are only noted); the URL a tool is called with is
+# scope-checked at entry. In-scope non-GET from an AI tab needs the
+# engagement's one-time `state_change: true` grant. CAPTCHA / Cloudflare
+# check / 2FA: notify the human, wait, continue -- never solved by the AI.
+
+
+def _live_target(identity_label: str, session_file: str, cookie_header: str, bearer_token: str):
+    """The live window a render/screenshot should use, None for headless, or
+    an error string. Explicit identity_label must have an open window; a
+    roster session_file uses its window only when one is open; an explicit
+    cookie_header/bearer_token always means headless."""
+    if identity_label:
+        try:
+            return live_window.require_live(identity_label)
+        except live_window.LiveWindowError as e:
+            return f"Error: {e}"
+    if cookie_header or bearer_token:
+        return None
+    live, _label = live_window.live_for_session_file(session_file or None)
+    return live
+
+
+def _notes(r: dict) -> str:
+    lines = list(r.get("notes") or [])
+    held = r.get("held") or []
+    out = ""
+    if lines:
+        out += "\n" + "\n".join(lines)
+    if held:
+        out += ("\nHeld back (state-changing, no `state_change: true` grant in ui-walk-authorized.yaml):\n"
+                + _quarantine("\n".join(held), source_label="held request lines"))
+    return out
+
+
+async def _live_open(live, page, url: str, wait_s) -> tuple[object, list[str]]:
+    """goto url in an AI tab, then pause for the human on a challenge."""
+    live_window.entry_scope_check(live, url)
+    resp = await page.goto(url, timeout=30000, wait_until="domcontentloaded")
+    notes: list[str] = []
+    w = await live_window.wait_for_human(live, page, wait_s)
+    if w["status"] == "solved":
+        notes.append(f"{w['kind']} solved by the human -- continued")
+    elif w["status"] == "waiting_for_human":
+        notes.append(f"WAITING FOR HUMAN: {w['kind']} still showing in {live.label}'s window -- "
+                     "call again to keep waiting")
+    return resp, notes
+
+
+async def _live_render(live, url: str, wait_selector: str, wait_s) -> dict:
+    before = len(live.scope_notes)
+    try:
+        async with live_window.temp_tab(live) as page:
+            resp, notes = await _live_open(live, page, url, wait_s)
+            if wait_selector:
+                try:
+                    await page.wait_for_selector(wait_selector, timeout=10000)
+                except Exception:  # noqa: BLE001 -- render what is there
+                    notes.append("wait_selector not found within 10s")
+            html = await page.content()
+            return {"error": None, "html": html, "title": await page.title(), "final_url": page.url,
+                    "status": resp.status if resp else None,
+                    "notes": notes + live_window.take_scope_notes(live, before),
+                    "held": live_window.take_held(page)}
+    except live_window.LiveWindowError as e:
+        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+async def _live_screenshot(live, url: str, wait_ms: int, wait_s) -> dict:
+    before = len(live.scope_notes)
+    try:
+        async with live_window.temp_tab(live) as page:
+            resp, notes = await _live_open(live, page, url, wait_s)
+            await asyncio.sleep(max(0, min(int(wait_ms or 0), 10000)) / 1000)
+            shot = await browser_confirm._capture_jpeg(page, browser_confirm._screenshot_dir())
+            return {"error": None, **shot, "final_url": page.url, "status": resp.status if resp else None,
+                    "notes": notes + live_window.take_scope_notes(live, before),
+                    "held": live_window.take_held(page)}
+    except live_window.LiveWindowError as e:
+        return {"error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+async def _observe_text(live, page, header: str, notes: list[str], before: int, screenshot: bool) -> str:
+    tree = await live_window.snapshot(page)
+    title = await page.title()
+    lines = [header, f"Page: {live_window.redact_url(page.url)}"] + notes
+    lines += live_window.take_scope_notes(live, before)
+    held = live_window.take_held(page)
+    if held:
+        lines.append("Held back (state-changing, no `state_change: true` grant in ui-walk-authorized.yaml):")
+        lines.append(_quarantine("\n".join(held), source_label="held request lines"))
+    if screenshot:
+        try:
+            shot = await browser_confirm._capture_jpeg(page, browser_confirm._screenshot_dir())
+            lines.append(f"Screenshot: {shot['path']} (view with Read)")
+        except Exception as e:  # noqa: BLE001
+            lines.append(f"Screenshot failed: {type(e).__name__}")
+    lines.append(_quarantine(f"Title: {title}\n{tree}", source_label="page accessibility tree"))
+    return "\n".join(lines)
+
+
+@app.tool()
+async def observe(identity_label: str, url: str = "", screenshot: bool = False,
+                  wait_s: int = live_window.DEFAULT_WAIT_S) -> str:
+    """See the page in identity_label's open capture window, as the AI's own
+    tab: the accessibility tree with refs ([ref=e12]) to pass to act(), plus an
+    optional JPEG screenshot (view with Read). url: navigate the AI tab there
+    first (scope-checked); empty = the AI tab's current page. Password and
+    one-time-code field values are always masked. A CAPTCHA / Cloudflare check
+    / 2FA prompt pauses for the human (desktop notification, up to wait_s) and
+    the call continues by itself once they solved it -- never try to solve one.
+    The human's own tabs are never touched. Requires an open, saved capture
+    window (start_capture + finish_capture). Tier-2: scope-gate first."""
+    try:
+        live = live_window.require_live(identity_label)
+        page = await live_window.agent_tab(live)
+        before = len(live.scope_notes)
+        notes: list[str] = []
+        if url:
+            _resp, notes = await _live_open(live, page, url, wait_s)
+        else:
+            w = await live_window.wait_for_human(live, page, wait_s)
+            if w["status"] == "waiting_for_human":
+                notes.append(f"WAITING FOR HUMAN: {w['kind']} -- call again to keep waiting")
+        _log_live("observe", identity_label, url)
+        return await _observe_text(live, page, f"observe ({identity_label})", notes, before, screenshot)
+    except live_window.LiveWindowError as e:
+        return f"Error: {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"Browser error: {type(e).__name__}: {e}"
+
+
+@app.tool()
+async def act(identity_label: str, action: str, ref: str = "", value: str = "",
+              wait_s: int = live_window.DEFAULT_WAIT_S, screenshot: bool = False) -> str:
+    """Do ONE thing in identity_label's live window (the AI's own tab), then
+    return the new accessibility tree. action: click | type | select | press |
+    scroll | navigate | upload. ref: an element ref from observe() (e.g.
+    "e12"). value: text to type, option to select, key to press ("Enter"), URL
+    to navigate to (scope-checked), pixels to scroll, or a file name inside the
+    engagement's uploads/ directory. Logout / account-delete / payment controls
+    are refused. An in-scope state-changing request (non-GET) the action
+    triggers is sent only under the engagement's one-time grant (`state_change:
+    true` in ui-walk-authorized.yaml, written by the human); otherwise it is
+    held back and listed. CAPTCHA / Cloudflare / 2FA: pauses for the human, then
+    continues -- never solved by the AI. Tier-2: scope-gate first."""
+    try:
+        live = live_window.require_live(identity_label)
+        page = await live_window.agent_tab(live)
+        before = len(live.scope_notes)
+        did = await live_window.act(live, page, action, ref=ref, value=value)
+        await live_window._settle(page)
+        notes = [did]
+        w = await live_window.wait_for_human(live, page, wait_s)
+        if w["status"] == "solved":
+            notes.append(f"{w['kind']} solved by the human -- continued")
+        elif w["status"] == "waiting_for_human":
+            notes.append(f"WAITING FOR HUMAN: {w['kind']} still showing -- call observe() to keep waiting")
+        _log_live("act", identity_label, action)
+        return await _observe_text(live, page, f"act {action} ({identity_label})", notes, before, screenshot)
+    except live_window.LiveWindowError as e:
+        return f"Error: {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"Browser error: {type(e).__name__}: {e}"
+
+
+@app.tool()
+async def live_request(identity_label: str, method: str, url: str,
+                       headers: dict[str, str] | None = None, body: str = "") -> str:
+    """WINDOW REPEATER: send one request from INSIDE identity_label's live
+    window (the page's own fetch), so the browser attaches the window's real
+    cookies -- including a Cloudflare clearance the HUMAN solved -- and uses its
+    real network stack. Use this for targeted replays / parameter changes on
+    hosts where scanners hit a Cloudflare bot check (never copy cf_clearance or
+    any cookie into curl/scanners). Same-origin requests; headers the browser
+    refuses to set (Cookie, Host, Origin, Content-Length, ...) are dropped and
+    listed. GET/HEAD/OPTIONS always; any other method only under the
+    engagement's one-time `state_change: true` grant. Paced by the
+    engagement's min_request_interval_s. Tier-2: scope-gate first."""
+    try:
+        live = live_window.require_live(identity_label)
+        r = await live_window.live_request(live, method, url, headers=headers, body=body or None)
+    except live_window.LiveWindowError as e:
+        return f"Error: {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"Browser error: {type(e).__name__}: {e}"
+    _log_live("live_request", identity_label, f"{(method or 'GET').upper()} {url}")
+    rbody = r.get("body") or ""
+    shown = rbody[:live_window.BODY_MAX_CHARS] + ("... [truncated]" if len(rbody) > live_window.BODY_MAX_CHARS else "")
+    hdrs = {k: v for k, v in (r.get("headers") or {}).items()
+            if k.lower() in ("content-type", "cache-control", "etag", "location", "www-authenticate",
+                             "access-control-allow-origin", "access-control-allow-credentials",
+                             "x-frame-options", "content-security-policy", "cf-mitigated", "server")}
+    lines = [f"HTTP {r.get('status')} (live window, {identity_label})",
+             f"redirected: {bool(r.get('redirected'))}"]
+    if r.get("dropped_headers"):
+        lines.append(f"Dropped by the browser (cannot be set from a page): {r['dropped_headers']}")
+    if r.get("cf_challenge"):
+        lines.append("CLOUDFLARE CHECK: open this URL with observe() so the human can solve it in the "
+                     "window, then retry.")
+    lines.append(_quarantine(f"Final URL: {live_window.redact_url(r.get('url') or url)}\n"
+                             f"Headers: {json.dumps(hdrs)}\n\n{redact_response(shown)}",
+                             source_label="live-window response"))
+    provenance = {"class": "wire", "captured_by": "browser-mcp", "method": (method or "GET").upper(),
+                  "url": r.get("url") or url, "status": r.get("status")}
+    return "\n".join(lines) + f"\n\nProvenance (for case-mcp add_evidence): {json.dumps(provenance)}"
+
+
+def redact_response(text: str) -> str:
+    import redact
+
+    return redact.redact_text(text)
+
+
+@app.tool()
+def human_activity(identity_label: str, since: int = 0, limit: int = 50) -> str:
+    """What the HUMAN clicked in identity_label's capture window, as leads:
+    each in-scope request their own tabs sent (method, URL with secret query
+    values redacted, status, body KEY names, ids of objects they created) plus
+    hints (idor / mass-assignment / open-redirect / own-object). Objects the
+    human created count as own test objects. Never header, cookie or value
+    data. since: only rows after this seq (pass the last seq you saw)."""
+    try:
+        live = live_window.require_live(identity_label)
+    except live_window.LiveWindowError as e:
+        return f"Error: {e}"
+    rows = live_window.human_activity(live, since=since, limit=limit)
+    if not rows:
+        return f"No new human activity in {identity_label}'s window (since seq {since})."
+    last = rows[-1]["seq"]
+    return (f"{len(rows)} human request(s) in {identity_label}'s window; last seq={last}.\n"
+            + _quarantine("\n".join(json.dumps(r) for r in rows), source_label="human activity (target URLs)"))
+
+
+def _log_live(tool: str, identity_label: str, detail: str) -> None:
+    import redact
+
+    browser_confirm._log_call("browser-mcp", [tool, identity_label, redact.redact_text(detail or "")[:300]],
+                              returncode=None, duration_ms=0.0, block=None)
+
+
 # ------------------------------------------ session keep-alive (silent renewal)
 # Renews a CAPTURED identity's session without the human: reopens the app
 # headless in the identity's dedicated profile (the app renews itself), else
@@ -565,6 +853,16 @@ _MAX_EVENT_LINES = 20
 
 def _run_walk(**kw) -> dict:
     inv = asyncio.run(ui_walk.walk(**kw))
+    path = ui_walk_store.save_inventory(inv)
+    nodes = ui_walk_store.emit_nodes(inv) if inv.get("pages") else {}
+    return {"kind": "walk", "inventory": inv, "path": path, "nodes": nodes}
+
+
+async def _run_walk_live(live, **kw) -> dict:
+    try:
+        inv = await ui_walk.walk(live=live, **kw)
+    finally:
+        live._walk_busy = False
     path = ui_walk_store.save_inventory(inv)
     nodes = ui_walk_store.emit_nodes(inv) if inv.get("pages") else {}
     return {"kind": "walk", "inventory": inv, "path": path, "nodes": nodes}
@@ -761,7 +1059,7 @@ def start_ui_walk(url: str, mode: str = "map", session_file: str = "", cookie_he
                   bearer_token: str = "", local_storage: dict[str, str] | None = None,
                   session_storage: dict[str, str] | None = None, max_pages: int = 50,
                   max_clicks_per_page: int = 40, same_origin_only: bool = True,
-                  upstream_proxy: str = "") -> str:
+                  upstream_proxy: str = "", identity_label: str = "") -> str:
     """PAGE-FIRST comprehension of an app (#164): render every in-scope page
     reachable from url, list its REAL inputs (incl. lazy/third-party iframes,
     modal- and tab-revealed fields, shadow DOM), click every control, and
@@ -788,11 +1086,33 @@ def start_ui_walk(url: str, mode: str = "map", session_file: str = "", cookie_he
     starts. The mirror never changes what is sent.
     Returns a job id; poll with check_ui_walk. Pass session_file /
     session_storage / cookie_header / bearer_token / local_storage to walk
-    the logged-in app. Requires scope-gate clearance first (Tier-2)."""
+    the logged-in app. Requires scope-gate clearance first (Tier-2).
+    LIVE-WINDOW MODE (default): with identity_label -- or the session_file of
+    a roster identity -- whose capture window is open, the walk runs in its
+    own tab of that real logged-in window (one walk per window at a time; the
+    human's tabs are never touched; Burp mirror off there). Same map/canary
+    rules and grant."""
     if mode not in ("map", "canary"):
         return f"Error: unknown mode {mode!r}; expected 'map' or 'canary'."
     if not ui_walk_logic._default_scope_check(url):
         return f"Refused: {url!r} is out of scope for the active engagement -- no walk started."
+    live = _live_target(identity_label, session_file, cookie_header, bearer_token)
+    if isinstance(live, str):
+        return live
+    if live is not None:
+        if getattr(live, "_walk_busy", False):
+            return f"Error: a UI-walk is already running in {live.label}'s window -- poll it first."
+        live._walk_busy = True   # set synchronously: a second call right after this one is refused
+        try:
+            job = job_runtime.start_task_job(
+                "ui-walk", _run_walk_live, _UI_JOBS, live, start_url=url, mode=mode,
+                max_pages=max_pages, max_clicks_per_page=max_clicks_per_page,
+                same_origin_only=same_origin_only)
+        except RuntimeError as e:   # no running event loop (only outside the MCP server)
+            live._walk_busy = False
+            return f"Error: live-window walk needs the MCP server's event loop: {e}"
+        return (f"UI-walk started ({mode}) in {live.label}'s live window on {urlsplit(url).hostname}: "
+                f"job_id={job['job_id']}. Poll with check_ui_walk(job_id).")
     refusal = ui_walk.proxy_refusal(upstream_proxy)
     if refusal:
         return f"Error: {refusal} -- no walk started."

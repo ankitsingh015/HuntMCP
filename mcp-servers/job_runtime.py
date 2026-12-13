@@ -56,6 +56,7 @@ poll_thread_job() each assume every entry they see is their own kind.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import tempfile
@@ -66,7 +67,7 @@ from typing import Any, Callable, NamedTuple
 
 import sandbox_runner
 from audit_log import log_call as _log_call
-from tool_resolver import classify_block, minimal_subprocess_env
+from tool_resolver import CF_ROUTE_HINT, classify_block, is_cf_challenge, minimal_subprocess_env
 
 # Past this many seconds since the last poll saw it running, list_jobs()
 # flags a job as likely-abandoned -- informational only, never auto-killed
@@ -329,7 +330,7 @@ def poll_job(job_id: str, jobs: dict) -> dict:
     return {
         "status": "done", "job_id": job_id, "returncode": returncode,
         "stdout": stdout, "stderr": stderr, "elapsed_s": round(elapsed, 1),
-        "block": block,
+        "block": block, "cf_challenge": is_cf_challenge(stdout + stderr),
     }
 
 
@@ -434,6 +435,36 @@ def start_thread_job(tool_name: str, fn: Callable[..., Any], jobs: dict,
     return {"job_id": job_id, "status": "running", "tool": tool_name}
 
 
+_TASKS: set = set()   # strong refs: an un-referenced asyncio task can be garbage-collected mid-run
+
+
+def start_task_job(tool_name: str, coro_fn: Callable[..., Any], jobs: dict,
+                   *args, **kwargs) -> dict:
+    """Like start_thread_job(), but runs the coroutine coro_fn(*args, **kwargs)
+    as an asyncio task on the CURRENT event loop instead of in a thread. For
+    work that must use objects owned by this loop -- e.g. browser-mcp's
+    live-window UI-walk, which drives Playwright objects of the open capture
+    window (they cannot be used from another thread or loop). Same job record
+    and result holder as a thread job, so poll_thread_job()/list_thread_jobs()
+    work unchanged. Must be called from inside a running loop (an async tool)."""
+    result = {"done": False, "value": None, "error": None}
+
+    async def _run():
+        try:
+            result["value"] = await coro_fn(*args, **kwargs)
+        except Exception as e:
+            result["error"] = str(e)
+        finally:
+            result["done"] = True
+
+    job_id = _new_job_id()
+    jobs[job_id] = _ThreadJob(tool_name, time.monotonic(), result)
+    task = asyncio.get_running_loop().create_task(_run())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return {"job_id": job_id, "status": "running", "tool": tool_name}
+
+
 def poll_thread_job(job_id: str, jobs: dict) -> dict:
     """Check on a job started by start_thread_job(). Never blocks: checks
     Thread.is_alive() (via the result holder's "done" flag) rather than
@@ -490,6 +521,7 @@ def block_prefix(result: dict) -> str:
     would make backgrounding strictly worse than the old blocking calls,
     not just differently shaped."""
     block = result.get("block")
+    cf = CF_ROUTE_HINT + "\n" if result.get("cf_challenge") else ""
     if not block:
-        return ""
-    return f"[{block.upper()} BLOCK DETECTED -- results below may be incomplete]\n"
+        return cf
+    return f"{cf}[{block.upper()} BLOCK DETECTED -- results below may be incomplete]\n"

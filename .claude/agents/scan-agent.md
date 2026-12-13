@@ -63,6 +63,12 @@ a fresh session before assuming a target hasn't been scanned yet.
 
 ## Phase 0 — Strategy
 
+**Cloudflare bot check.** If a scan result starts with "[CLOUDFLARE BOT
+CHECK", do not retry that tool on that host and never copy cf_clearance or
+any cookie into a scanner. Hand the host back to huntbrain as browser-only:
+targeted tests then go through the identity's live window (`observe` /
+`act` / `live_request`).
+
 0. **Page-first (#164).** If recon returned a UI-walk inventory path (from
    `start_ui_walk`/`check_ui_walk`), `Read` it FIRST and test its real
    inputs and actions before anything else: every `input` (incl. iframe /

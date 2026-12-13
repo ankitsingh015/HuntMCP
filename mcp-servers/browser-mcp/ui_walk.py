@@ -353,6 +353,10 @@ def _mark_block(rec: dict, detail: str) -> None:
 
 
 class _Walker:
+    # Phase A: the identity's open capture window (session_capture._LiveCapture)
+    # when the walk runs inside it; None = a fresh headless browser (default).
+    live = None
+
     def __init__(self, start_url: str, mode: str, *, scope: Callable[[str], bool],
                  max_pages: int, max_clicks_per_page: int, same_origin_only: bool,
                  wall_clock_s: int, action_delay_s: float, screenshot_dir: str | None,
@@ -793,12 +797,20 @@ class _Walker:
         return out
 
     async def _open(self, session_file, cookie_header, bearer_token, local_storage, session_storage) -> None:
-        opts = {"service_workers": "block", "viewport": browser_confirm.SCREENSHOT_VIEWPORT}
-        if self.mirror_active:
-            opts["ignore_https_errors"] = True   # mirror mode only: Burp re-signs TLS with its own CA
-        self.context, self.page = await browser_confirm._new_page(
-            self.browser, self.start_url, cookie_header, bearer_token, local_storage, session_file,
-            session_storage=session_storage, context_options=opts)
+        if self.live is not None:
+            # Phase A: a new tab of the human's logged-in window; every hook below
+            # lands on the walker's own tabs only (live_window.LiveContext).
+            import live_window
+
+            self.context, self.page = await live_window.open_walk_tab(self.live)
+            await self.page.set_viewport_size(browser_confirm.SCREENSHOT_VIEWPORT)
+        else:
+            opts = {"service_workers": "block", "viewport": browser_confirm.SCREENSHOT_VIEWPORT}
+            if self.mirror_active:
+                opts["ignore_https_errors"] = True   # mirror mode only: Burp re-signs TLS with its own CA
+            self.context, self.page = await browser_confirm._new_page(
+                self.browser, self.start_url, cookie_header, bearer_token, local_storage, session_file,
+                session_storage=session_storage, context_options=opts)
         await self.context.route("**/*", self._on_route)
         await self.context.route_web_socket("**/*", self._on_ws)
         self.context.on("response", self._on_response)
@@ -1148,88 +1160,100 @@ class _Walker:
 
     # -- whole walk ------------------------------------------------------------
     async def run(self, **auth) -> dict:
+        if self.live is not None:
+            # Phase A: inside the open capture window -- no browser launch; its
+            # Playwright handle serves the walker's separate request contexts.
+            self._pw = self.live.p
+            self.browser = None
+            return await self._run_in(self._pw, auth)
         from playwright.async_api import async_playwright
 
-        queue = [_defrag(self.start_url)]
-        visited: set[str] = set()
-        per_template: dict[str, int] = {}
         async with async_playwright() as p:
             self._pw = p
             self.browser = await p.chromium.launch(**self._launch_options())
-            try:
-                await self._open(**auth)
-                retried = False
-                while queue and len(self.inv["pages"]) < self.max_pages:
-                    url = queue.pop(0)
-                    if url in visited:
-                        continue
-                    tmpl = endpoint_template(url)
-                    if per_template.get(tmpl, 0) >= MAX_PER_TEMPLATE:
-                        continue
-                    visited.add(url)
-                    per_template[tmpl] = per_template.get(tmpl, 0) + 1
-                    try:
-                        rec = await self._visit(url, queue, is_start=not self.inv["pages"])
-                    except _ProxyRefused as refusal:
-                        # The start page failed / was blocked only through the
-                        # proxy so far: one direct comparison load decides.
-                        # Nothing is tried to get around the target's check.
-                        await self._fall_back_direct(p, auth, refusal)
+            return await self._run_in(p, auth)
+
+    async def _run_in(self, p, auth: dict) -> dict:
+        queue = [_defrag(self.start_url)]
+        visited: set[str] = set()
+        per_template: dict[str, int] = {}
+        try:
+            await self._open(**auth)
+            retried = False
+            while queue and len(self.inv["pages"]) < self.max_pages:
+                url = queue.pop(0)
+                if url in visited:
+                    continue
+                tmpl = endpoint_template(url)
+                if per_template.get(tmpl, 0) >= MAX_PER_TEMPLATE:
+                    continue
+                visited.add(url)
+                per_template[tmpl] = per_template.get(tmpl, 0) + 1
+                try:
+                    rec = await self._visit(url, queue, is_start=not self.inv["pages"])
+                except _ProxyRefused as refusal:
+                    # The start page failed / was blocked only through the
+                    # proxy so far: one direct comparison load decides.
+                    # Nothing is tried to get around the target's check.
+                    await self._fall_back_direct(p, auth, refusal)
+                    visited.discard(url)
+                    per_template[tmpl] -= 1
+                    queue.insert(0, url)
+                    continue
+                except _Stop as stop:
+                    if stop.status == "auth_lost" and not retried and self.session_file:
+                        # The session file may have been refreshed externally
+                        # since the walk started: re-read it once and retry.
+                        # Session keep-alive: first try a silent renewal of the
+                        # identity whose captured session_file this is.
+                        retried = True
+                        await _refresh_identity_session(self.session_file)
+                        await self.context.close()
+                        await self._open(**auth)
                         visited.discard(url)
                         per_template[tmpl] -= 1
                         queue.insert(0, url)
                         continue
-                    except _Stop as stop:
-                        if stop.status == "auth_lost" and not retried and self.session_file:
-                            # The session file may have been refreshed externally
-                            # since the walk started: re-read it once and retry.
-                            # Session keep-alive: first try a silent renewal of the
-                            # identity whose captured session_file this is.
-                            retried = True
-                            await _refresh_identity_session(self.session_file)
-                            await self.context.close()
-                            await self._open(**auth)
-                            visited.discard(url)
-                            per_template[tmpl] -= 1
-                            queue.insert(0, url)
-                            continue
-                        raise
-                    if rec is not None:
-                        self.inv["pages"].append(rec)
-                        self._derive_page(rec)
-                if self.mode == "map":
-                    await self._run_sso_repeats()
-                    await self._run_sso_discovery()
+                    raise
+                if rec is not None:
+                    self.inv["pages"].append(rec)
+                    self._derive_page(rec)
+            if self.mode == "map":
+                await self._run_sso_repeats()
+                await self._run_sso_discovery()
+            try:
+                self._add_candidates(S.derive_sso_candidates(self.sso.data))
+            except Exception:  # noqa: BLE001 -- a rule bug is counted, never fatal
+                self.inv["events_candidate_errors"] += 1
+            await self.after_map()
+        except _Stop as stop:
+            self.inv["status"] = stop.status
+            self.inv["error"] = stop.error
+        except Exception as e:  # noqa: BLE001 -- reported in the inventory, never raised to the agent
+            self.inv["status"] = "error"
+            self.inv["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            self.sso.drop_secrets()
+            self._save_replay()
+            if self.context is not None:
                 try:
-                    self._add_candidates(S.derive_sso_candidates(self.sso.data))
-                except Exception:  # noqa: BLE001 -- a rule bug is counted, never fatal
-                    self.inv["events_candidate_errors"] += 1
-                await self.after_map()
-            except _Stop as stop:
-                self.inv["status"] = stop.status
-                self.inv["error"] = stop.error
-            except Exception as e:  # noqa: BLE001 -- reported in the inventory, never raised to the agent
-                self.inv["status"] = "error"
-                self.inv["error"] = f"{type(e).__name__}: {e}"
-            finally:
-                self.sso.drop_secrets()
-                self._save_replay()
-                if self.context is not None:
-                    try:
-                        await self._scrub_canaries()
-                    except Exception:  # noqa: BLE001
-                        pass
-                    try:
-                        await browser_confirm._save_session(self.context, self.session_file)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    try:
-                        # the guarantee: whatever the in-browser scrub missed is removed from the file
-                        self.inv["dom_canary_saved_scrubbed"] = _scrub_saved_session(
-                            self.session_file, self.recorder.issued_dom_tokens())
-                    except Exception as e:  # noqa: BLE001 -- never a value in the error
-                        self.inv["dom_canary_saved_scrub_error"] = type(e).__name__
+                    await self._scrub_canaries()
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    await browser_confirm._save_session(self.context, self.session_file)
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    # the guarantee: whatever the in-browser scrub missed is removed from the file
+                    self.inv["dom_canary_saved_scrubbed"] = _scrub_saved_session(
+                        self.session_file, self.recorder.issued_dom_tokens())
+                except Exception as e:  # noqa: BLE001 -- never a value in the error
+                    self.inv["dom_canary_saved_scrub_error"] = type(e).__name__
+            if self.browser is not None:
                 await self.browser.close()
+            elif self.context is not None:
+                await self.context.close()   # live window: the walker's own tabs only
         return self.inv
 
     async def after_map(self) -> None:
@@ -1258,7 +1282,13 @@ class _Walker:
         if self.mirror_active and self.proxy:
             kw["proxy"] = {"server": self.proxy}
         if with_cookies:
-            kw["storage_state"] = await self.context.storage_state()
+            state = await self.context.storage_state()
+            if self.live is not None:
+                # Phase A (decision 8): a human-earned Cloudflare clearance never
+                # leaves the real browser for a non-browser HTTP client.
+                state = {**state, "cookies": [c for c in state.get("cookies") or []
+                                              if not _CF_COOKIE_RE.match(str(c.get("name") or ""))]}
+            kw["storage_state"] = state
         return await self._pw.request.new_context(**kw)
 
     def _repeat_url_ok(self, url: str) -> bool:
@@ -1373,6 +1403,14 @@ class _Walker:
             await ctx.dispose()
 
 
+_CF_COOKIE_RE = re.compile(r"^(cf_clearance|__cf_bm|__cflb|cf_chl_.*|__cfwaitingroom|_cfuvid)$", re.IGNORECASE)
+
+LIVE_WINDOW_LIMIT = ("live window: the walk ran in a tab of the identity's real logged-in window; "
+                     "service workers are not blocked there (requests a page's service worker sends "
+                     "itself are not intercepted), a popup's very first document may load before the "
+                     "walker's hooks attach, and the Burp mirror is off")
+
+
 def _default_delay() -> float:
     try:
         import scope_guard
@@ -1396,7 +1434,7 @@ async def _walk(start_url: str, mode: str = "map", *, session_file: str | None =
                max_pages: int = 50, max_clicks_per_page: int = 40, same_origin_only: bool = True,
                wall_clock_s: int = 1200, scope_check: Callable[[str], bool] | None = None,
                grant=None, walk_id: str | None = None, action_delay_s: float | None = None,
-               screenshot_dir: str | None = None, upstream_proxy: str = "") -> dict:
+               screenshot_dir: str | None = None, upstream_proxy: str = "", live=None) -> dict:
     """Walk the app from start_url. Returns the inventory dict (schema_version 2);
     never raises for target-side failures (status/error carry them).
 
@@ -1412,6 +1450,9 @@ async def _walk(start_url: str, mode: str = "map", *, session_file: str | None =
         return _refused(start_url, mode, walk_id, f"unknown mode {mode!r}; expected 'map' or 'canary'")
     if not scope(start_url):
         return _refused(start_url, mode, walk_id, "start URL is out of scope")
+    if live is not None:
+        # a running window cannot be re-routed through a proxy: mirror off
+        upstream_proxy = "off"
     proxy, mirror_err = resolve_mirror(upstream_proxy)
     if mirror_err:
         inv = _refused(start_url, mode, walk_id, mirror_err)
@@ -1428,8 +1469,12 @@ async def _walk(start_url: str, mode: str = "map", *, session_file: str | None =
     w = cls(start_url, mode, scope=scope, max_pages=max_pages, max_clicks_per_page=max_clicks_per_page,
             same_origin_only=same_origin_only, wall_clock_s=wall_clock_s,
             action_delay_s=_default_delay() if action_delay_s is None else action_delay_s,
-            screenshot_dir=screenshot_dir, had_session=any(auth.values()),
+            screenshot_dir=screenshot_dir, had_session=any(auth.values()) or live is not None,
             session_file=session_file, auth=auth, walk_id=walk_id)
+    w.live = live
+    if live is not None:
+        w.inv["live_window"] = True
+        w.inv["honest_limits"].append(LIVE_WINDOW_LIMIT)
     if mode == "canary":
         w.configure(grant)
     await w.setup_mirror(proxy)
