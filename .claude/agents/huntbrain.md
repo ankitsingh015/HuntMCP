@@ -326,7 +326,9 @@ stays open and is the default place for browser work: specialists use
 run in a tab of that window. CAPTCHA / Cloudflare / 2FA there pause for the
 human and resume by themselves. A host whose scanners report
 "[CLOUDFLARE BOT CHECK" is tested through the window, never by copying
-cookies into scanners.
+cookies into scanners. Need a second account? Ask the human only to add the
+roster entry (label, `expected_email` alias, mailbox, `password_ref`); then
+`provision_identity` signs it up (or has identity A invite it) by itself.
 
 11. Spawn `recon-agent` with the target and the engagement scope.
 12. On no live hosts, try alternate hosts (www., api.) and respawn.

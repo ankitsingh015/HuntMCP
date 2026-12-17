@@ -75,9 +75,13 @@ from collections import Counter
 from urllib.parse import urlsplit
 
 import browser_confirm
+import form_filler
 import job_runtime
 import live_window
+import reset_battery
+import self_provision
 import mutation_runner
+import scope_guard
 import session_capture
 import session_keepalive
 import session_refresh
@@ -651,7 +655,8 @@ async def _live_screenshot(live, url: str, wait_ms: int, wait_s) -> dict:
 async def _observe_text(live, page, header: str, notes: list[str], before: int, screenshot: bool) -> str:
     tree = await live_window.snapshot(page)
     title = await page.title()
-    lines = [header, f"Page: {live_window.redact_url(page.url)}"] + notes
+    page_url = live_window.mask_values(live_window.redact_url(page.url), list(live.typed_secrets))
+    lines = [header, f"Page: {page_url}"] + notes
     lines += live_window.take_scope_notes(live, before)
     held = live_window.take_held(page)
     if held:
@@ -813,6 +818,147 @@ def human_activity(identity_label: str, since: int = 0, limit: int = 50) -> str:
     last = rows[-1]["seq"]
     return (f"{len(rows)} human request(s) in {identity_label}'s window; last seq={last}.\n"
             + _quarantine("\n".join(json.dumps(r) for r in rows), source_label="human activity (target URLs)"))
+
+
+# ------------------------------------------ Phase B autonomy (B1 / B2 / B6)
+
+
+def _phase_b_text(header: str, live, r: dict) -> str:
+    """Report text: our own verdict lines plain, everything that quotes the
+    page (field names, validation messages) quarantined; typed secrets masked."""
+    out = [header]
+    if r.get("outcome"):
+        out.append(f"Outcome: {r['outcome']}")
+    for lead in r.get("leads") or []:
+        out.append(lead)
+    body = "\n".join(r.get("lines") or [])
+    if r.get("held"):
+        body += "\nHeld back (state-changing, no `state_change: true` grant):\n" + "\n".join(r["held"])
+    if r.get("errors"):
+        body += "\nPage messages: " + " | ".join(r["errors"])
+    if body:
+        out.append(_quarantine(body, source_label="form report (field names / page messages are target text)"))
+    cap = r.get("capture")
+    if isinstance(cap, dict):
+        out.append("finish_capture: " + json.dumps({k: cap[k] for k in ("status", "captured", "verified",
+                                                                    "saved_by", "message") if k in cap}))
+    text = "\n".join(out)
+    secrets_ = list(getattr(live, "typed_secrets", None) or []) if live is not None else []
+    return live_window.mask_values(text, secrets_) if secrets_ else text
+
+
+@app.tool()
+async def fill_form(identity_label: str, ref: str = "", overrides: dict[str, str] | None = None,
+                    submit: bool = True, max_steps: int = 5, wait_s: int = live_window.DEFAULT_WAIT_S) -> str:
+    """B1 SMART FORM FILLER in identity_label's live window (the AI's own tab --
+    observe() it there first). Reads every control's type, label, required /
+    pattern / min / max / length constraints and options, fills valid harmless
+    test data (email = the identity's roster expected_email; free text carries
+    a `hmc<8 hex>` canary; password fields get the roster password from `pass`,
+    never shown), submits, reads the validation messages and retries with
+    other values (3x), and follows multi-step wizards (max_steps). ref: an
+    element inside the form to fill (default: the page's biggest form).
+    overrides: {field name / id / label: value} (never a password field).
+    submit=False only fills. The submit passes the window's state-change guard
+    like act(): without the human's `state_change: true` grant an in-scope
+    non-GET is held back -- except a login / sign-up after the roster password
+    was typed. Never clicks logout / account-delete / payment; CAPTCHA stays
+    with the human. A one-time-code step returns outcome needs_code (then
+    use_mail with that field's ref). Tier-2: scope-gate first."""
+    try:
+        live = live_window.require_live(identity_label, allow_login=True)
+        page = await live_window.agent_tab(live)
+        r = await form_filler.fill_form(live, page, ref=ref, overrides=overrides or {}, submit=submit,
+                                        max_steps=max_steps, wait_s=wait_s)
+        _log_live("fill_form", identity_label, r.get("outcome", ""))
+        return _phase_b_text(f"fill_form ({identity_label})", live, r) + \
+            f"\nPage now: {live_window.mask_values(live_window.redact_url(page.url), list(live.typed_secrets))}" \
+            " -- observe() to see it"
+    except live_window.LiveWindowError as e:
+        return f"Error: {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"Browser error: {type(e).__name__}"
+
+
+@app.tool()
+async def use_mail(identity_label: str, ref: str = "", link_host: str = "", max_age_s: int = 600,
+                   wait_s: int = 0) -> str:
+    """Use identity_label's OWN test mailbox in its live window (the AI's own
+    tab): ref -> type the newest e-mailed one-time code into that field;
+    link_host -> open the newest in-scope link on that host (verify / invite /
+    magic link). Only mail addressed to the identity's roster expected_email
+    and newer than max_age_s counts. wait_s: keep polling the mailbox up to
+    that long. The code / link is never shown to you. Works in a saved window
+    or one whose login is in progress. Tier-2: scope-gate first."""
+    try:
+        live = live_window.require_live(identity_label, allow_login=True)
+        page = await live_window.agent_tab(live)
+        did = await self_provision.use_mail(live, page, ref=ref, link_host=link_host,
+                                            max_age_s=max_age_s, wait_s=wait_s)
+        _log_live("use_mail", identity_label, "code" if ref else f"link {link_host}")
+        return live_window.mask_values(f"use_mail ({identity_label}): {did}", list(live.typed_secrets))
+    except live_window.LiveWindowError as e:
+        return f"Error: {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"Browser error: {type(e).__name__}"
+
+
+@app.tool()
+async def provision_identity(identity_label: str, signup_url: str, inviter_label: str = "",
+                             invite_url: str = "", wait_s: int = 120) -> str:
+    """B2 SELF-PROVISIONING: create identity_label's OWN test account by
+    itself. The human writes the roster entry first (label, expected_email --
+    e.g. base+label@domain on a shared test mailbox --, mailbox, password_ref).
+    Steps: `pass generate` the password if the entry is missing (never shown)
+    -> optional invite: inviter_label's saved window opens invite_url and
+    invites this identity's address (needs the state_change grant: it changes
+    the inviter's org) -> this identity's capture window (opened at signup_url
+    if none is open) signs up via fill_form (or opens the invite link from its
+    own mail) -> applies the e-mailed code / opens the verification link (only
+    mail to its own address, newer than the sign-up, links in scope) ->
+    finish_capture (saves by itself when whoami matches expected_email).
+    CAPTCHA stays with the human. Tier-2: scope-gate first."""
+    live = None
+    try:
+        r = await self_provision.provision(identity_label, signup_url, inviter_label=inviter_label,
+                                           invite_url=invite_url, wait_s=wait_s)
+        live = session_capture._live_or_none(identity_label, None)
+        _log_live("provision_identity", identity_label, r.get("outcome", ""))
+        return _phase_b_text(f"provision_identity ({identity_label})", live, r)
+    except (live_window.LiveWindowError, scope_guard.NoEngagementFile, session_capture.CredentialError,
+            session_capture.MailError) as e:
+        return f"Error: {e}"          # non-secret messages by construction
+    except Exception as e:  # noqa: BLE001 -- never echo other exception text (could quote a value)
+        return f"Error: {type(e).__name__}"
+
+
+@app.tool()
+async def run_reset_battery(identity_label: str, reset_url: str, change_password: bool = False,
+                            wait_s: int = 120) -> str:
+    """B6 PASSWORD-RESET / ATO BATTERY on identity_label's OWN account,
+    verified through its own mailbox, in its open capture window (AI tabs).
+    reset_url: the forgot-password page. Checks: reset token in the reset
+    response; Host-header poisoning (X-Forwarded-Host family in the window,
+    forged Host header to the same TLS host -- does the mailed link use our
+    unique `hmc<hex>.invalid` canary host?); first token still valid after
+    newer ones; token reaching other hosts from the reset page; token
+    strength. change_password=True (needs the human's one-time
+    `state_change: true` grant) also sets a new password via the newest link
+    (staged in pass, committed on success -- auto-login keeps working) and
+    tests link reuse and old links after the change. Sends ~3 reset mails.
+    Output: LEAD / ok / inconclusive lines only -- never a token, link or
+    password. Tier-2: scope-gate first."""
+    live = None
+    try:
+        r = await reset_battery.run(identity_label, reset_url, change_password=change_password, wait_s=wait_s)
+        live = live_window.require_live(identity_label, allow_login=True)
+        _log_live("run_reset_battery", identity_label, f"{len(r.get('leads') or [])} lead(s)")
+        return _phase_b_text(f"reset_battery ({identity_label}) -- {len(r.get('leads') or [])} lead(s)", live, r)
+    except (live_window.LiveWindowError, scope_guard.NoEngagementFile, session_capture.CredentialError,
+            session_capture.MailError) as e:
+        return f"Error: {e}"          # non-secret messages by construction
+    except Exception as e:  # noqa: BLE001 -- never echo other exception text (could quote a value)
+        return f"Error: {type(e).__name__}"
 
 
 def _log_live(tool: str, identity_label: str, detail: str) -> None:

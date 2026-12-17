@@ -63,6 +63,15 @@ which opens a REAL visible window. You then:
    value never reaches the agent, a log or a summary. CAPTCHA and 2FA stay yours
    (the agent pauses and notifies you). The window has the identity's own theme
    colour and profile name, so two accounts' windows are never mixed up.
+   **Self-provisioning (Phase B):** to let the agent create a test account
+   itself, add the roster entry with `expected_email` set to an alias of a
+   shared test mailbox (e.g. `base+b@your-domain`; the mailbox block can be
+   the same for every alias) and `password_ref: pass:huntmcp/<label>`. If
+   that `pass` entry does not exist, `provision_identity` runs
+   `pass generate` for it (the value is never shown). Only mail addressed to
+   that exact alias and newer than the sign-up is used. `imap_tls: false`
+   (with `imap_port`) is accepted only for a loopback `imap_host` (a local
+   test stub).
 3. **Saving.** If the roster gives the identity `expected_email` (or
    `expected_user_id`), or `capture_verify.expect.<label>` is set, AND
    `capture_verify.whoami_url` is configured, `finish_capture` saves by itself

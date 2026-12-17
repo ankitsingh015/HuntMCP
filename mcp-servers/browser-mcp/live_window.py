@@ -759,13 +759,19 @@ _PW_FIELD_JS = """(el) => ({
   type: (el.getAttribute('type') || '').toLowerCase()
 })"""
 _LOGIN_PAGE_RE = L._LOGIN_PATH_RE
+# Phase B (B2, user decision 2026-12-17): creating the identity's OWN test
+# account is a login-like step -- in a window whose login is still in progress
+# (the sign-up flow) a sign-up page counts as a login page, so the arm survives
+# /signup -> /signup/verify. A SAVED window never gets it: there a settings page
+# such as /account/registration must not unlock state change.
+_SIGNUP_PAGE_RE = re.compile(r"/(sign-?up|sign_up|register|registration|create-account|join)\b", re.IGNORECASE)
 LOGIN_ARM_MAX_REQUESTS = 3
 
 
 def _is_login_page(live, url: str) -> bool:
-    """A login page: a login-like path, or the capture's / roster's login_url path."""
+    """A login page: a login- or sign-up-like path, or the capture's / roster's login_url path."""
     path = urlsplit(url).path or "/"
-    if _LOGIN_PAGE_RE.search(path):
+    if _LOGIN_PAGE_RE.search(path) or (not getattr(live, "saved", False) and _SIGNUP_PAGE_RE.search(path)):
         return True
     paths = {urlsplit(live.login_url or "").path or "/"}
     try:
@@ -791,6 +797,16 @@ async def type_secret(live, page, ref: str, secret_ref: str) -> str:
     loc = page.locator(f"aria-ref={check_ref(ref)}")
     try:
         handle = await loc.element_handle(timeout=_ACT_TIMEOUT_MS)
+    except Exception as e:  # noqa: BLE001
+        raise LiveWindowError(f"could not find {ref} ({type(e).__name__}) -- observe() again") from None
+    return await type_secret_handle(live, handle, ref)
+
+
+async def type_secret_handle(live, handle, ref: str, value: str | None = None) -> str:
+    """type_secret on an element handle. value=None: the roster password
+    (read from `pass` here); a value: a NEW password the caller generated
+    (B6 reset) -- same field / host checks, masked the same way."""
+    try:
         frame = await handle.owner_frame()
         frame_url = frame.url if frame is not None else ""
         info = await handle.evaluate(_PW_FIELD_JS)
@@ -806,10 +822,13 @@ async def type_secret(live, page, ref: str, secret_ref: str) -> str:
         raise LiveWindowError(f"refused: {host or '(no host)'} is not a login host for {live.label!r} "
                               f"(allowed: {', '.join(sorted(allowed)) or 'none'}; add it to the roster's "
                               "login_url / login_hosts if this is the identity's real login page)")
-    try:
-        password = await asyncio.to_thread(session_capture.roster_password, live.label)
-    except session_capture.CredentialError as e:
-        raise LiveWindowError(str(e)) from None
+    if value is not None:
+        password = value
+    else:
+        try:
+            password = await asyncio.to_thread(session_capture.roster_password, live.label)
+        except session_capture.CredentialError as e:
+            raise LiveWindowError(str(e)) from None
     live.typed_secrets.add(password)
     try:
         await handle.fill(password, timeout=_ACT_TIMEOUT_MS)
