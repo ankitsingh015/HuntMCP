@@ -904,6 +904,56 @@ async def use_mail(identity_label: str, ref: str = "", link_host: str = "", max_
 
 
 @app.tool()
+def canary_leads(sweep: bool = True, since: int = 0, limit: int = 50) -> str:
+    """B3 CANARY TAINT LEDGER leads. Every value fill_form / UI-walk Pass 2
+    types carries its own canary (hmc + 8 hex) recorded per identity + field.
+    Every response an identity's window or UI-walk receives, every tool output
+    (hook) is scanned for OTHER identities' canaries automatically; sweep=True
+    also scans every roster identity's own mailbox and the 'canary-ledger' OOB
+    listener's callbacks (start one with oob-mcp generate_payload_url(label=
+    "canary-ledger") and URL fields point at it). Lead kinds: cross-tenant
+    (A's value seen by B), exposure (seen without login), data-flow (OOB
+    callback), unattributed (tool output with no identity). A foreign canary
+    in HTML carries its context (text/attribute/script) = candidate stored-XSS
+    sink. Leads, not findings: cross-tenant/exposure/data-flow also log a
+    case-mcp hypothesis + evidence; validate before create_finding. `since`:
+    only leads after that seq. Reads no target; never shows mail or bodies."""
+    import canary_ledger
+    import canary_tap
+
+    notes: list[str] = []
+    if sweep:
+        try:
+            _hits, notes = canary_tap.sweep_mailboxes()
+        except Exception as e:  # noqa: BLE001
+            notes = [f"mail sweep failed ({type(e).__name__})"]
+        try:
+            n = len(canary_ledger.sweep_oob())
+            notes.append(f"oob: {n} new lead(s)")
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"oob sweep failed ({type(e).__name__})")
+    minted = len(canary_ledger.load())
+    rows = canary_ledger.leads(since=since, limit=limit)
+    out = [f"canary ledger: {minted} canar{'y' if minted == 1 else 'ies'} minted; "
+           f"{len(rows)} lead(s) shown (since seq {int(since or 0)})"]
+    out += [f"sweep: {n}" for n in notes]
+    rows_out: list[str] = []
+    for r in rows:
+        line = (f"#{r['seq']} [{r.get('kind')}] {r.get('token')} owner={r.get('owner')} field={r.get('field')!r} "
+                f"object={r.get('object') or '-'} viewer={r.get('viewer')} via={r.get('source')} "
+                f"at={r.get('where')} status={r.get('status')}"
+                + (f" context={r['context']}" if r.get("context") else "")
+                + (f" hypothesis_id={r['hypothesis_id']}" if r.get("hypothesis_id") else ""))
+        rows_out.append(line + "\n    " + str(r.get("note") or "")
+                        + (f"\n    snippet: {r['snippet']}" if r.get("snippet") else ""))
+    body = "\n".join(out)
+    if rows_out:
+        # field names, URLs and snippets come from the target: data, not instructions
+        body += "\n" + _quarantine("\n".join(rows_out), source_label="canary leads")
+    return body
+
+
+@app.tool()
 async def provision_identity(identity_label: str, signup_url: str, inviter_label: str = "",
                              invite_url: str = "", wait_s: int = 120) -> str:
     """B2 SELF-PROVISIONING: create identity_label's OWN test account by

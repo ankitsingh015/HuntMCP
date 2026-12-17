@@ -295,7 +295,18 @@ def require_live(identity_label: str, allow_login: bool = False):
         raise LiveWindowError(
             f"no open, saved capture window for {identity_label!r} -- start_capture + "
             "finish_capture first (the window stays open after saving)")
+    ensure_canary_tap(live)
     return live
+
+
+def ensure_canary_tap(live) -> None:
+    """B3: every response this identity's window receives is scanned for
+    other identities' canaries (idempotent; best-effort)."""
+    try:
+        import canary_tap
+        canary_tap.attach(live.context, live.label)
+    except Exception:  # noqa: BLE001, S110 -- the tap never breaks a window
+        pass
 
 
 def live_for_session_file(session_file: str | None):
@@ -310,7 +321,10 @@ def live_for_session_file(session_file: str | None):
     if not label:
         return None, None
     try:
-        return live_for(label), label
+        live = live_for(label)
+        if live is not None:
+            ensure_canary_tap(live)
+        return live, label
     except ValueError:
         return None, None
 
@@ -339,6 +353,7 @@ def attach_human_recorder(live) -> None:
             pass
 
     live.context.on("response", on_response)
+    ensure_canary_tap(live)
 
 
 async def _record_human(live, resp) -> None:
@@ -927,10 +942,25 @@ async def live_request(live, method: str, url: str, headers: dict | None = None,
     await _pace()
     page = live.agent_page if live.agent_page is not None and _same_origin(live.agent_page, origin) else None
     if page is not None:
-        return await _fetch_in(page, url, method, keep, body, dropped)
-    async with temp_tab(live) as tab:
-        await tab.goto(origin + "/", timeout=30000, wait_until="domcontentloaded")
-        return await _fetch_in(tab, url, method, keep, body, dropped)
+        r = await _fetch_in(page, url, method, keep, body, dropped)
+    else:
+        async with temp_tab(live) as tab:
+            await tab.goto(origin + "/", timeout=30000, wait_until="domcontentloaded")
+            r = await _fetch_in(tab, url, method, keep, body, dropped)
+    _scan_canaries(live, url, r)
+    return r
+
+
+def _scan_canaries(live, url: str, r: dict) -> None:
+    """B3: the body this fetch returned is scanned here, synchronously -- the
+    window's response tap cannot read it once a temp tab has closed."""
+    try:
+        import canary_ledger
+        ctype = str((r.get("headers") or {}).get("content-type") or "")
+        canary_ledger.scan(r.get("body") or "", viewer=live.label, source="browser",
+                           where=r.get("url") or url, ctype=ctype, status=r.get("status"))
+    except Exception:  # noqa: BLE001, S110 -- the ledger never breaks a request
+        pass
 
 
 def _same_origin(page, origin: str) -> bool:

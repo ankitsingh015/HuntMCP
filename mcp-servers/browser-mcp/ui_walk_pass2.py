@@ -31,6 +31,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 sys.path.insert(0, os.path.dirname(_HERE))
 
+import canary_ledger  # noqa: E402
 import ui_walk  # noqa: E402
 import ui_walk_events  # noqa: E402
 import ui_walk_events_logic as EL  # noqa: E402
@@ -38,6 +39,8 @@ import ui_walk_grant  # noqa: E402
 import ui_walk_logic as L  # noqa: E402
 import ui_walk_store  # noqa: E402
 from endpoint_template import endpoint_template  # noqa: E402
+
+LEDGER_TOKEN_LEN = 11           # len("hmc") + 8 hex: the canary ledger format
 
 _SINK_JS = r"""
 () => ({html: document.documentElement.outerHTML, title: document.title,
@@ -98,7 +101,12 @@ def _token_for(inp: dict, probe: bool = False) -> str | None:
     registrable token). A maxlength shorter than the default token gets a
     shorter token, never a truncated one that would not match the registry."""
     maxlength = inp.get("maxlength")
-    length = 10 if not maxlength or maxlength >= 10 else maxlength
+    if not maxlength or maxlength >= LEDGER_TOKEN_LEN:
+        # B3: the one ledger format (hmc + 8 hex), so other identities'
+        # responses / mail / exports can be scanned for it engagement-wide
+        tok = "hmc" + "0" * 8 if probe else canary_ledger.new_token()
+        return tok if L.canary_value(tok, inp.get("type"), maxlength) != "" else None
+    length = min(10, maxlength)
     if length < 4:
         return None
     tok = "hm" + "0" * (length - 2) if probe else L.make_canary(length)
@@ -106,6 +114,18 @@ def _token_for(inp: dict, probe: bool = False) -> str | None:
 
 
 class CanaryWalker(ui_walk._Walker):
+    def _ledger(self, tok: str, rec: dict) -> None:
+        """B3: a ledger-format token typed as a known roster identity is
+        recorded engagement-wide (an unknown identity is not: no owner)."""
+        label = self.identity_label()
+        if not label or not canary_ledger.TOKEN_RE.fullmatch(tok):
+            return
+        try:
+            canary_ledger.record(tok, label, rec.get("input") or "", page=rec.get("page") or "",
+                                 source="ui_walk")
+        except Exception:  # noqa: BLE001, S110 -- the ledger never breaks a walk
+            pass
+
     def configure(self, grant=None) -> None:
         g = grant if grant is not None else ui_walk_grant.load_grant()
         self.grant = g
@@ -353,6 +373,7 @@ class CanaryWalker(ui_walk._Walker):
                     self.tokens[tok] = rec
                     self.inv["canaries"].append(rec)
                     ui_walk_store.register_canary(tok, rec)
+                    self._ledger(tok, rec)
                     filled.append((frame, live, d, form["key"] if form else None))
             if not filled:
                 continue

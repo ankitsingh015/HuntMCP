@@ -629,6 +629,9 @@ _PROTECTED_RELATIVE_PATHS = (
     "mcp-servers/redact.py",
     "scripts/hooks/flow_trace_hook.py",
     "mcp-servers/flow_trace.py",
+    # B3: the trace hook also runs the canary ledger's tool-output scan
+    # (case_store is deliberately NOT imported on that path).
+    "mcp-servers/canary_ledger.py",
 )
 
 

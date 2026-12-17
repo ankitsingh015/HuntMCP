@@ -34,6 +34,15 @@ def main() -> None:
         rec = flow_trace.build_record(event)
         if rec is not None:
             flow_trace.append(rec)
+    except BaseException:  # noqa: BLE001 -- fail silent by contract
+        return
+    # B3: the canary ledger's catch-all tap. Separate module and file: the
+    # names-only flow trace above never sees the tool output; this scans it
+    # for OTHER identities' canary tokens only (no-op until one is minted).
+    try:
+        import canary_ledger
+
+        canary_ledger.scan_tool_event(event)
     except BaseException:  # noqa: BLE001, S110 -- fail silent by contract
         pass
 
