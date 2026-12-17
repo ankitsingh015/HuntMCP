@@ -118,6 +118,14 @@ written, increase acceptance odds?") -- the difference is this question
 gets asked *before* report-agent invests time writing the section, not
 after.
 
+**Default drop list** (same list as `report-agent.md` "Report filter"): cookie
+flags, security headers, source maps, version disclosure, EOL software with no
+exploit path, CORS on non-sensitive endpoints, public API docs, verbose errors
+without secrets, DMARC/SPF, TLS config, internal hostnames/IPs, sequential IDs
+alone, soft-404s, TRACE. Answer Q5 "noise" for these unless the program asks
+for them or a demonstrated chain gives real impact. Keep at most 3 reports per
+target.
+
 **Optional escalation:** if Q2 or Q5's answer is genuinely close, this is
 a good candidate for `mcp__second-opinion-mcp` `get_second_opinion(...)`
 -- the same mechanism exploit-agent uses on MEDIUM-confidence technical

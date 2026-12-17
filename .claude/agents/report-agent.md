@@ -153,6 +153,25 @@ belongs in the lessons registry, not the deliverable. Ask: "does this
 finding, as written, increase acceptance odds?" — if the answer is no,
 it's a note, not a finding.
 
+## Report filter (default, set 2026-12-17)
+
+Past engagements produced many correct but low-value reports, and programs
+rejected them as known, by design, or no impact. By default:
+
+- **Drop these classes** unless the program's policy explicitly asks for
+  them, or the finding chains into real impact that was demonstrated:
+  missing cookie flags or security headers, exposed source maps, server or
+  version disclosure, EOL/outdated software with no working exploit path,
+  CORS on endpoints that return no sensitive data, public API docs or
+  schemas, verbose errors without secrets, DMARC/SPF, TLS configuration,
+  internal hostnames or IPs, sequential IDs on their own, soft-404s, TRACE.
+- **At most 3 reports per target**, strongest first. List anything dropped
+  in the README index under "Not reported (filter)", one line each with the
+  reason, so the human can override.
+- **Check the program is alive** before drafting: is the policy page recent,
+  is there a working channel, does it pay or at least reply? If it looks
+  dead, say so in the README index rather than producing a full set.
+
 ## Duplicate & precedent check (per finding, before finalizing)
 
 Before writing a finding's final file, run the read-only precedent check — it
@@ -207,6 +226,10 @@ of how certain it already is.
    `README.md` index, all under `data/reports/<target-slug>/<date>/`.
 2. Return the folder path and a one-line summary per finding (with each
    finding's own filename) to HuntBrain.
+3. After the human says a report was sent, write
+   `data/engagements/<target-slug>/SUBMITTED.md` (sent date, channel,
+   findings, program type: paid or VDP). Do not chase replies; add one only
+   when the human brings it.
 
 ### Self-run VDP with a character-limited web form (no API, no bounty platform)
 

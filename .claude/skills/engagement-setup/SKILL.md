@@ -17,6 +17,24 @@ At the very start of an engagement, right after Phase 0 scope
 confirmation and before spawning recon-agent. Also re-read the ROI
 priority order section any time you're deciding what to test next.
 
+## Program check (before anything else)
+
+Most past effort went into programs that never pay and often never reply.
+Before recon, check and record:
+
+- **Rewards:** does the program pay (bounty table or platform listing), or is
+  it a VDP (thanks/HoF only)? Record `rewards: paid | vdp` in
+  `engagement.yaml`.
+- **Alive:** a recent policy page, a working channel (platform, form or
+  security@ address), and any sign of recent replies or a disclosed-reports
+  list.
+- **Excluded classes:** copy the program's "out of scope / not accepted" list
+  into `engagement.yaml` notes, so report-agent's filter matches it.
+
+If it is a VDP or looks dead, tell the user in one line and continue only if
+they confirm (they may want it for HoF or practice). Do not spend a full
+engagement on it by default.
+
 ## Assessment mode
 
 Ask the user to pick ONE mode, once, then never ask again during the
