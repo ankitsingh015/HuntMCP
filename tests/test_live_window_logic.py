@@ -110,3 +110,20 @@ def test_mask_values_short_secret_masks_its_line_without_garbling_the_tree():
 def test_mask_values_masks_json_escaped_copy():
     out = LW.mask_values('- text: {"p": "a\\"bcd"}', ['a"bcd'])
     assert 'a\\"bcd' not in out
+
+
+def test_signup_pages_count_as_login_pages_for_the_password_arm():
+    """Phase B (B2): the roster password typed on a sign-up page arms the
+    sign-up POST like a login page; an ordinary app page does not."""
+    from types import SimpleNamespace
+
+    live = SimpleNamespace(login_url="https://app.example/login", label="nobody-on-roster", saved=False)
+    for path in ("/signup", "/sign-up", "/register", "/users/registration", "/join", "/create-account"):
+        assert LW._is_login_page(live, "https://app.example" + path), path
+    for path in ("/settings", "/joint-venture", "/team/invite", "/registered-devices"):
+        assert not LW._is_login_page(live, "https://app.example" + path), path
+    # a saved (logged-in) window: a settings page like /account/registration
+    # must not unlock state change -- only real login pages do
+    saved = SimpleNamespace(login_url="https://app.example/login", label="nobody-on-roster", saved=True)
+    assert not LW._is_login_page(saved, "https://app.example/account/registration")
+    assert LW._is_login_page(saved, "https://app.example/login")

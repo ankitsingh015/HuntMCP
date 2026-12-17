@@ -39,6 +39,7 @@ import yaml
 import capture_confirm
 import credential_lifecycle
 import engagement_paths
+import identity_mail
 import scope_guard
 from audit_log import log_call as _log_call
 from injection_boundary import quarantine as _quarantine
@@ -160,6 +161,84 @@ def roster_password(label: str, path: str | None = None) -> str:
     if not first:
         raise CredentialError(f"`pass show` returned an empty password for identity {label!r}")
     return first.rstrip("\r\n")
+
+
+GENERATED_PASSWORD_LEN = 20
+
+
+def _pass_entry(label: str, path: str | None = None) -> str:
+    _safe_label(label)
+    try:
+        entry = roster_entry(label, path)
+    except KeyError:
+        raise CredentialError(f"unknown identity label {label!r} -- not on the test-identity roster")
+    m = _PASS_REF_RE.match(str(entry.get("password_ref") or ""))
+    if not m:
+        raise CredentialError(f"identity {label!r} has no valid password_ref on the roster "
+                              "(expected e.g. password_ref: pass:huntmcp/" + label + ")")
+    return m.group(1)
+
+
+def _pass_exe() -> str:
+    exe = shutil.which("pass")
+    if not exe:
+        raise CredentialError("the `pass` password manager is not installed / not on PATH")
+    return exe
+
+
+def _pass_run(args: list[str], stdin_text: str | None = None) -> int:
+    """Run `pass <args>` with a fixed argv; stdout/stderr are DISCARDED (pass
+    generate prints the new password) -- only the exit code comes back."""
+    try:
+        r = subprocess.run([_pass_exe(), *args], input=stdin_text, text=True, timeout=30,
+                           stdin=None if stdin_text is not None else subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    except CredentialError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise CredentialError(f"`pass {args[0]}` failed to run ({type(e).__name__})") from None
+    return r.returncode
+
+
+def _pass_has(entry: str) -> bool:
+    store = os.path.expanduser(os.getenv("PASSWORD_STORE_DIR") or "~/.password-store")
+    return os.path.isfile(os.path.join(store, entry + ".gpg"))
+
+
+def ensure_roster_password(label: str, path: str | None = None) -> str:
+    """B2: make sure the identity's `pass` entry exists. Missing -> `pass
+    generate <entry> 20` creates a random one (the value is never read here).
+    Returns "existing" or "generated"."""
+    entry = _pass_entry(label, path)
+    if _pass_has(entry):
+        return "existing"
+    rc = _pass_run(["generate", entry, str(GENERATED_PASSWORD_LEN)])
+    if rc != 0:
+        raise CredentialError(f"`pass generate` exited {rc} for identity {label!r}")
+    return "generated"
+
+
+def stage_roster_password(label: str, value: str, path: str | None = None) -> str:
+    """B6: write a NEW password to `<entry>.next` before the reset form is
+    submitted (so it is never lost). Returns the staged entry name."""
+    staged = _pass_entry(label, path) + ".next"
+    rc = _pass_run(["insert", "-m", "-f", staged], stdin_text=value + "\n")
+    if rc != 0:
+        raise CredentialError(f"`pass insert` exited {rc} while staging the new password")
+    return staged
+
+
+def commit_roster_password(label: str, path: str | None = None) -> None:
+    """The reset succeeded: `<entry>.next` becomes `<entry>`."""
+    entry = _pass_entry(label, path)
+    rc = _pass_run(["mv", "-f", entry + ".next", entry])
+    if rc != 0:
+        raise CredentialError(f"`pass mv` exited {rc}: the new password is still in {entry}.next")
+
+
+def drop_staged_password(label: str, path: str | None = None) -> None:
+    entry = _pass_entry(label, path)
+    _pass_run(["rm", "-f", entry + ".next"])
 
 
 def _url_host(url) -> str:
@@ -874,38 +953,45 @@ def _imap_search_bodies(mailbox: dict, limit: int = 10) -> list[str]:
     """Return the text bodies of the most recent inbox messages (newest first),
     over IMAP-SSL, READ-ONLY. Raises MailError on misconfig/connection failure.
     Isolated so tests inject bodies without a network call."""
-    import email
-    import imaplib
-    import ssl
-
     password = _mailbox_password(mailbox)
-    host = mailbox.get("imap_host")
-    user = mailbox.get("username")
-    if not host or not user:
-        raise MailError("mailbox config incomplete (needs imap_host and username)")
-    bodies: list[str] = []
     try:
-        conn = imaplib.IMAP4_SSL(host, ssl_context=ssl.create_default_context())
-    except Exception as e:
-        raise MailError(f"IMAP connect failed: {e}") from e
+        msgs = identity_mail.fetch_messages(mailbox, password, limit=limit)
+    except identity_mail.MailError as e:
+        raise MailError(str(e)) from None
+    return ["\n".join([m.text, *m.links]) for m in msgs]
+
+
+# ------------------------------------------------ Phase B: identity mail
+# B2/B6 read only mail addressed to the identity's own address (roster
+# expected_email, e.g. a +alias of a shared mailbox) and newer than the action
+# that triggered it. The codes / links / tokens found are used in-process only.
+
+def identity_address(label: str) -> str:
+    entry = roster_entry(label)
+    addr = entry.get("expected_email")
+    if not isinstance(addr, str) or "@" not in addr:
+        raise MailError(f"identity {label!r} has no expected_email on the roster (the address its "
+                        "mail is sent to, e.g. base+{label}@your-domain)")
+    if not entry.get("mailbox"):
+        raise MailError(f"no mailbox configured for identity {label!r}")
+    return addr.strip()
+
+
+def identity_messages(label: str, since_ts: float = 0.0, limit: int = 20) -> list:
+    """Mail for identity `label` (its own address, dated >= since_ts)."""
+    _safe_label(label)
     try:
-        conn.login(user, password)
-        conn.select("INBOX")
-        typ, data = conn.search(None, "ALL")
-        ids = data[0].split()[-limit:] if data and data[0] else []
-        for mid in reversed(ids):
-            typ, msgdata = conn.fetch(mid, "(RFC822)")
-            if not msgdata or not msgdata[0]:
-                continue
-            bodies.append(_message_text(email.message_from_bytes(msgdata[0][1])))
-    except Exception as e:
-        raise MailError(f"IMAP read failed: {e}") from e
-    finally:
-        try:
-            conn.logout()
-        except Exception:
-            pass
-    return bodies
+        entry = roster_entry(label)
+    except KeyError:
+        raise MailError(f"unknown identity label {label!r}") from None
+    address = identity_address(label)
+    mailbox = entry["mailbox"]
+    password = _mailbox_password(mailbox)
+    try:
+        msgs = identity_mail.fetch_messages(mailbox, password, limit=limit)
+    except identity_mail.MailError as e:
+        raise MailError(str(e)) from None
+    return identity_mail.for_identity(msgs, address, since_ts)
 
 
 def _read_latest_code(mailbox: dict, pattern: str) -> str | None:
