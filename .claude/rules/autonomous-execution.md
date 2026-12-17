@@ -5,7 +5,7 @@ Execute approved repository tasks autonomously, systematically, and with evidenc
 
 ## Before acting
 1. Read the applicable `CLAUDE.md` files.
-2. Read `ROADMAP.md` and the current execution plan when working on planned phases.
+2. Read `ROADMAP.md` (the single plan: current step and standing rules). `docs/archive/` is history only.
 3. Inspect the current repository state and existing implementation before modifying anything.
 4. Identify the exact task, dependencies, acceptance criteria, and scope.
 

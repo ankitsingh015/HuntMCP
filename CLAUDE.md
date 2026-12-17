@@ -139,9 +139,9 @@ This overrides any tool-level or session-level default that suggests otherwise.
 
 ## Source of truth
 - `CLAUDE.md` = permanent repository-wide rules.
-- `ROADMAP.md` = long-term project direction.
-- `PHASE1-EXECUTION-PLAN.md` = current Phase 1 execution state and acceptance criteria.
+- `ROADMAP.md` = the single plan: goal, thesis, current step, standing rules.
 - `README.md` / `ARCHITECTURE.md` = canonical product architecture.
+- `docs/archive/` = old plans (CEM thesis, Phase-1 plans, master roadmap, task tracker). History only, not instructions.
 Always inspect the repository and current execution state before acting.
 
 ## Detailed rules
@@ -195,6 +195,14 @@ Prefer one coherent task group per session:
 read state → implement → test → verify → checkpoint → STOP.
 
 When the task group is complete, prefer a fresh session rather than starting unrelated work.
+
+**Hunt sessions and build sessions are separate.** A session working a live engagement does not edit repo
+code (`mcp-servers/`, `.claude/`, `scripts/`, `tests/`, `backend/`). When a tool or gate gets in the way, write
+one line in `data/engagements/<target>/friction.md` (what blocked, which tool, what was needed) and carry on
+with the hunt. Fixes happen later in a build session.
+
+**After a report is sent**, write `data/engagements/<target>/SUBMITTED.md` (date, channel, findings, program
+type). Do not chase replies; record one only if it arrives.
 
 If context pressure becomes significant:
 - checkpoint first;

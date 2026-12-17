@@ -12,6 +12,9 @@ out_of_scope:
 program_url: https://hackerone.com/example-program
 authorized_on: "2026-08-22"
 notes: "1 req/s per host default; no DoS; no social engineering"
+# Program type, checked at engagement setup: "paid" (bounty table / platform
+# listing) or "vdp" (acknowledgement only). Informational; scope_guard ignores it.
+rewards: paid
 # Optional (#131). Minimum seconds between ad-hoc research_http requests. Any
 # one-off probe script MUST make HTTP calls via `from research_http import get,
 # post` (never raw urllib), which enforces scope + budget + this delay + audit
