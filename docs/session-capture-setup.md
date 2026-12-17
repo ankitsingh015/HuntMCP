@@ -54,7 +54,21 @@ which opens a REAL visible window. You then:
 2. If an OTP/verification email is needed and the mailbox is configured, the
    agent can `apply_pending_otp(label)` / `open_pending_magic_link(label, host)`
    to read it and fill it in for you (read-only; the code is never shown in chat).
-3. In your OWN terminal, run the exact command `start_capture` printed:
+   **Auto-login (optional):** give the identity a `password_ref:
+   pass:huntmcp/<label>` in the roster (`pass insert huntmcp/<label>`). The
+   agent then logs in itself in that window with `observe`/`act`;
+   `act(..., action="type", secret_ref="password")` types the password from
+   `pass` only into an `<input type=password>` on the identity's login host
+   (the `login_url` host, or the roster's `login_url` / `login_hosts`). The
+   value never reaches the agent, a log or a summary. CAPTCHA and 2FA stay yours
+   (the agent pauses and notifies you). The window has the identity's own theme
+   colour and profile name, so two accounts' windows are never mixed up.
+3. **Saving.** If the roster gives the identity `expected_email` (or
+   `expected_user_id`), or `capture_verify.expect.<label>` is set, AND
+   `capture_verify.whoami_url` is configured, `finish_capture` saves by itself
+   as soon as whoami answers as that account (`saved_by: identity_match`).
+   Otherwise (or on a mismatch) in your OWN terminal, run the exact command
+   `start_capture` printed:
    ```bash
    scripts/confirm-capture.sh <slug> <label> <fingerprint>
    ```
@@ -89,6 +103,10 @@ which opens a REAL visible window. You then:
    window (layer `capture_window`, after a whoami check) — the app keeps its
    own session fresh there. If you close the window yourself (or
    Chrome crashes), the next `start_capture` simply opens a fresh one.
+   While keep-alive runs it also checks every open, saved window every ~5 min
+   (whoami with the window's own cookies); a window that is logged out sends
+   one desktop notification, and `session_health` shows `window:
+   logged_in / logged_out`.
 
 Optional per-engagement config in `engagement.yaml`:
 

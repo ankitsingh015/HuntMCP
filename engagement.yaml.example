@@ -51,7 +51,9 @@ notes: "1 req/s per host default; no DoS; no social engineering"
 # scan_headers.py -- http_probe.fetch and the httpx/nuclei/katana/ffuf/
 # sqlmap/dalfox MCP servers) so the program's own access logs/WAF/SOC can
 # attribute and allow-list the traffic. Many bug-bounty programs require
-# this. Both fields are required together; omit both for no header (the
+# this. Browser-mcp's live-window AI tabs and live_request send it too (to
+# in-scope hosts only; never the human's own tabs, never an IdP/CDN host).
+# Both fields are required together; omit both for no header (the
 # default). Never attached to anything other than this target -- never to
 # an LLM/provider API, a notification channel, or any other service -- and
 # stripped before http_probe.fetch() follows a redirect onto a different
@@ -67,3 +69,6 @@ notes: "1 req/s per host default; no DoS; no social engineering"
 #   whoami_fields: {user_id: data.personUuid, org: data.companyUuid}  # dotted paths
 #   expect:                                      # per roster label
 #     alice: {email: alice+bb@example.com}
+# With whoami_url set and an expected identity (expect.<label> here, or the
+# roster's expected_email / expected_user_id), finish_capture saves on its own
+# once whoami matches -- the confirm-capture.sh step is only needed otherwise.

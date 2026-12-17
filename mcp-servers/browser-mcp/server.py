@@ -472,11 +472,16 @@ def list_test_identities() -> str:
 
 @app.tool()
 async def start_capture(identity_label: str, login_url: str) -> str:
-    """Open a REAL, VISIBLE, DEDICATED-profile browser window at login_url for
-    the human to log in BY HAND (captcha/2FA/SSO) -- never automated. Returns a
-    non-secret status plus the exact scripts/confirm-capture.sh command the
-    HUMAN must run in their own terminal; then call finish_capture. The
-    per-identity persistent profile reuses an SSO login across captures.
+    """Open a REAL, VISIBLE, DEDICATED-profile browser window at login_url
+    (its title bar / theme carries the identity's name and colour). Log in
+    there yourself with observe/act (act(..., action="type",
+    secret_ref="password") types the roster test password) or let the human
+    do it; CAPTCHA / 2FA always stay with the human. Then call finish_capture:
+    it saves by itself once whoami matches the identity's expected account
+    (roster expected_email / expected_user_id or capture_verify.expect, with
+    a capture_verify.whoami_url); otherwise the human runs the
+    scripts/confirm-capture.sh command this returns. The per-identity
+    persistent profile reuses an SSO login across captures.
     Requires scope-gate clearance first (Tier-2)."""
     result = await session_capture.start_capture(identity_label, login_url)
     if result.get("status") == "open":
@@ -494,7 +499,9 @@ async def start_capture(identity_label: str, login_url: str) -> str:
 async def finish_capture(identity_label: str, whoami_url: str = "", wait_s: int = 120,
                          keep_open: bool = True, save_unverified: bool = False) -> str:
     """Call right after start_capture: waits up to wait_s (max 600) for the
-    human's confirm-capture.sh -- nobody has to tell you they ran it -- then
+    window to be logged in as the identity's expected account (saved_by
+    "identity_match") or for the human's confirm-capture.sh (saved_by
+    "human_confirm") -- nobody has to tell you they ran it -- then
     extracts the in-scope cookies + sniffed Authorization header, VERIFIES the
     session (whoami 2xx without following redirects, the engagement's
     capture_verify auth_cookie_names / expected identity), and saves it to a
@@ -650,7 +657,10 @@ async def _observe_text(live, page, header: str, notes: list[str], before: int, 
     if held:
         lines.append("Held back (state-changing, no `state_change: true` grant in ui-walk-authorized.yaml):")
         lines.append(_quarantine("\n".join(held), source_label="held request lines"))
-    if screenshot:
+    if screenshot and await live_window.shows_typed_secret(page):
+        lines.append("Screenshot skipped: the roster password is in a field on this page "
+                     "(it could be visible)")
+    elif screenshot:
         try:
             shot = await browser_confirm._capture_jpeg(page, browser_confirm._screenshot_dir())
             lines.append(f"Screenshot: {shot['path']} (view with Read)")
@@ -670,10 +680,11 @@ async def observe(identity_label: str, url: str = "", screenshot: bool = False,
     one-time-code field values are always masked. A CAPTCHA / Cloudflare check
     / 2FA prompt pauses for the human (desktop notification, up to wait_s) and
     the call continues by itself once they solved it -- never try to solve one.
-    The human's own tabs are never touched. Requires an open, saved capture
-    window (start_capture + finish_capture). Tier-2: scope-gate first."""
+    The human's own tabs are never touched. Works in an open capture window --
+    saved, or with its login still in progress (so you can log the identity
+    in yourself: see act's secret_ref). Tier-2: scope-gate first."""
     try:
-        live = live_window.require_live(identity_label)
+        live = live_window.require_live(identity_label, allow_login=True)
         page = await live_window.agent_tab(live)
         before = len(live.scope_notes)
         notes: list[str] = []
@@ -693,7 +704,8 @@ async def observe(identity_label: str, url: str = "", screenshot: bool = False,
 
 @app.tool()
 async def act(identity_label: str, action: str, ref: str = "", value: str = "",
-              wait_s: int = live_window.DEFAULT_WAIT_S, screenshot: bool = False) -> str:
+              wait_s: int = live_window.DEFAULT_WAIT_S, screenshot: bool = False,
+              secret_ref: str = "") -> str:
     """Do ONE thing in identity_label's live window (the AI's own tab), then
     return the new accessibility tree. action: click | type | select | press |
     scroll | navigate | upload. ref: an element ref from observe() (e.g.
@@ -704,12 +716,20 @@ async def act(identity_label: str, action: str, ref: str = "", value: str = "",
     triggers is sent only under the engagement's one-time grant (`state_change:
     true` in ui-walk-authorized.yaml, written by the human); otherwise it is
     held back and listed. CAPTCHA / Cloudflare / 2FA: pauses for the human, then
-    continues -- never solved by the AI. Tier-2: scope-gate first."""
+    continues -- never solved by the AI.
+    AUTO-LOGIN: action="type", secret_ref="password" (and no value) types the
+    identity's roster test password (read from `pass`, never shown to you)
+    into the password field `ref` -- only an <input type=password> on one of
+    the identity's login hosts. On a login page (or while the login is still in
+    progress) the login POST that follows is let through (up to 3 requests
+    within 60 s). Works while the capture's login is still in progress; then call
+    finish_capture (it saves by itself when whoami matches the identity's
+    expected account). Tier-2: scope-gate first."""
     try:
-        live = live_window.require_live(identity_label)
+        live = live_window.require_live(identity_label, allow_login=True)
         page = await live_window.agent_tab(live)
         before = len(live.scope_notes)
-        did = await live_window.act(live, page, action, ref=ref, value=value)
+        did = await live_window.act(live, page, action, ref=ref, value=value, secret_ref=secret_ref)
         await live_window._settle(page)
         notes = [did]
         w = await live_window.wait_for_human(live, page, wait_s)
@@ -737,7 +757,9 @@ async def live_request(identity_label: str, method: str, url: str,
     refuses to set (Cookie, Host, Origin, Content-Length, ...) are dropped and
     listed. GET/HEAD/OPTIONS always; any other method only under the
     engagement's one-time `state_change: true` grant. Paced by the
-    engagement's min_request_interval_s. Tier-2: scope-gate first."""
+    engagement's min_request_interval_s. The engagement's researcher header
+    (scan_header_name / scan_header_value) is added automatically -- do not
+    set it yourself. Tier-2: scope-gate first."""
     try:
         live = live_window.require_live(identity_label)
         r = await live_window.live_request(live, method, url, headers=headers, body=body or None)

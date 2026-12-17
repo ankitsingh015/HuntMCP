@@ -538,6 +538,8 @@ ALLOWED_SUMMARY_KEYS = frozenset({
     "identity", "status", "refreshed", "layer", "needs_human_login", "reason",
     "access_expires_in_s", "renewal_hosts", "last_refresh", "estimated_next_human_login",
     "warning", "message", "error",
+    # PR-B (A7): health of an open capture window ("open" | "logged_in" | "logged_out")
+    "window",
 })
 
 _label_locks: dict = {}
@@ -771,7 +773,9 @@ async def _resave_from_window(label: str, window, session_file: str, policy: Ren
     import session_tokens
 
     try:
-        state, authorization = await session_capture.live_window_state(window)
+        # the keep-alive thread runs its own event loop: read the window on its owner's loop
+        state, authorization = await session_capture.on_window_loop(
+            window, lambda: session_capture.live_window_state(window))
     except Exception as e:  # noqa: BLE001 -- window closed mid-read
         return _summary(label, status="busy", refreshed=False, needs_human_login=False,
                         message=f"could not read the open capture window ({type(e).__name__})")
@@ -784,7 +788,7 @@ async def _resave_from_window(label: str, window, session_file: str, policy: Ren
     # #233: the same verification finish_capture runs (auth cookie names,
     # expected identity) -- the human may have switched accounts in the window
     cfg = session_capture._capture_verify_cfg(window)
-    if cfg:
+    if cfg or session_capture._expected_identity(label, cfg):
         _who, _checks, problems = await asyncio.to_thread(
             session_capture._verify_capture, label, state["cookies"], authorization,
             whoami_url or (cfg.get("whoami_url") if isinstance(cfg.get("whoami_url"), str) else ""),

@@ -26,7 +26,8 @@ def test_list_identities_hides_secrets(tmp_path, monkeypatch):
         "      password_env: HUNTMCP_MAIL_22BCS\n",
     )
     out = session_capture.list_identities()
-    assert out == [{"label": "22bcs", "note": "work-email", "has_mailbox": True, "disposable": False}]
+    assert out == [{"label": "22bcs", "note": "work-email", "has_mailbox": True, "disposable": False,
+                    "auto_login": False}]
     # the agent-facing listing must leak no path, host, username, or env-var name
     blob = json.dumps(out)
     for leaked in ("/x/22bcs", "imap.gmail.com", "a@b.com", "HUNTMCP_MAIL_22BCS"):
@@ -40,7 +41,7 @@ def test_list_identities_no_mailbox_flag_false(tmp_path, monkeypatch):
         "identities:\n  xyz:\n    note: t1\n    profile_dir: /x/xyz\n",
     )
     assert session_capture.list_identities() == [
-        {"label": "xyz", "note": "t1", "has_mailbox": False, "disposable": False}
+        {"label": "xyz", "note": "t1", "has_mailbox": False, "disposable": False, "auto_login": False}
     ]
 
 

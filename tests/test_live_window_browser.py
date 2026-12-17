@@ -280,7 +280,7 @@ def test_render_dom_and_screenshot_default_to_live_window(stub, monkeypatch):
 
 def test_no_window_is_a_clear_error_not_headless(stub):
     out = asyncio.run(server.observe("nobody"))
-    assert out.startswith("Error: no open, saved capture window")
+    assert out.startswith("Error: no open capture window")   # observe also accepts a login in progress (PR-B)
 
 
 def _ref(tree: str, needle: str) -> str:
