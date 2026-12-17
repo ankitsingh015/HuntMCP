@@ -45,6 +45,13 @@ def test_semantic_values_and_canary():
     assert F.pick_value(_i(tag="textarea", type=""), CTX).endswith("hmc1a2b3c4d")
 
 
+def test_b3_free_text_fields_try_the_canary_value_first():
+    # display name / street: the canary-bearing value first, the plain one on a retry
+    assert F.pick_value(_i(name="display_name"), CTX) == "Hunt Tester hmc1a2b3c4d"
+    assert F.pick_value(_i(name="display_name"), CTX, attempt=1) == "Hunt Tester"
+    assert F.pick_value(_i(name="street"), CTX) == "1 Test Street hmc1a2b3c4d"
+
+
 def test_pattern_and_lengths():
     v = F.pick_value(_i(name="phone", type="tel", pattern=r"[0-9]{10}"), CTX)
     assert re.fullmatch(r"[0-9]{10}", v)
@@ -100,3 +107,11 @@ def test_signature_ignores_skipped():
     b = [_i(name="email", type="email")]
     assert F.signature(a) == F.signature(b)
     assert F.signature(a) != F.signature([_i(name="code")])
+
+
+def test_url_fields_use_the_canary_oob_domain_when_a_listener_is_up():
+    ctx = {**CTX, "oob_domain": "abc123.oast.fun"}
+    assert F.pick_value(_i(type="url"), ctx) == "https://hmc1a2b3c4d.abc123.oast.fun/"
+    assert F.pick_value(_i(name="website"), ctx) == "https://hmc1a2b3c4d.abc123.oast.fun/"
+    # no listener: the harmless example.com form, unchanged
+    assert F.pick_value(_i(type="url"), CTX) == "https://example.com/hmc1a2b3c4d"

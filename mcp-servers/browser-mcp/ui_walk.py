@@ -819,6 +819,21 @@ class _Walker:
         self._attach_dialogs(self.page)
         await self.recorder.attach(self.context, self.page, scope=self.scope)
         self.context.on("page", self._attach_dialogs)
+        label = self.identity_label()
+        if label:
+            try:
+                import canary_tap
+                canary_tap.attach(self.context, label)   # B3: foreign canaries this identity sees
+            except Exception:  # noqa: BLE001, S110 -- the tap never breaks a walk
+                pass
+
+    def identity_label(self) -> str | None:
+        """The roster label whose captured session this walk runs as, else None."""
+        try:
+            import session_refresh
+            return session_refresh.label_for_session_file(self.session_file or "")
+        except Exception:  # noqa: BLE001
+            return None
 
     def _enqueue_ok(self, url: str) -> bool:
         if not url.startswith(("http://", "https://")):

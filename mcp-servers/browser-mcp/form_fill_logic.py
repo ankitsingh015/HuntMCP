@@ -23,6 +23,16 @@ _OTP_RE = re.compile(r"\b(otp|one[-_ ]?time|verification[-_ ]?code|verify[-_ ]?c
                      r"security[-_ ]?code|passcode|pin)\b|^code$", re.IGNORECASE)
 _CAPTCHA_RE = re.compile(r"captcha|recaptcha|hcaptcha|turnstile", re.IGNORECASE)
 
+def _url(c: dict) -> str:
+    """B3 decision 3A: a URL field carries the canary as a subdomain label of
+    the engagement's canary OOB listener when one is up (a fetch of it is a
+    data-flow lead mapped back to this identity + field), else example.com."""
+    oob = c.get("oob_domain")
+    if isinstance(oob, str) and re.fullmatch(r"[a-z0-9.-]{4,253}", oob):
+        return f"https://{c['canary']}.{oob}/"
+    return f"https://example.com/{c['canary']}"
+
+
 # (regex over name/id/label/placeholder/autocomplete, candidate builder)
 _SEMANTIC = [
     (re.compile(r"given[-_ ]?name|first[-_ ]?name|\bfname\b|forename", re.IGNORECASE), lambda c: ["Hunt", "Hunter"]),
@@ -36,12 +46,12 @@ _SEMANTIC = [
     (re.compile(r"postal|\bzip|post[-_ ]?code", re.IGNORECASE), lambda c: ["10001", "94105", "SW1A 1AA", "110001", "1000"]),
     (re.compile(r"address[-_ ]?level2|\bcity\b|\btown\b", re.IGNORECASE), lambda c: ["Springfield"]),
     (re.compile(r"address[-_ ]?level1|\bstate\b|province|region", re.IGNORECASE), lambda c: ["CA", "California"]),
-    (re.compile(r"street|address[-_ ]?line|\baddress\b", re.IGNORECASE), lambda c: ["1 Test Street", f"1 Test Street {c['canary']}"]),
+    (re.compile(r"street|address[-_ ]?line|\baddress\b", re.IGNORECASE), lambda c: [f"1 Test Street {c['canary']}", "1 Test Street"]),
     (re.compile(r"country", re.IGNORECASE), lambda c: ["US", "United States"]),
-    (re.compile(r"website|homepage|\burl\b", re.IGNORECASE), lambda c: [f"https://example.com/{c['canary']}"]),
+    (re.compile(r"website|homepage|\burl\b", re.IGNORECASE), lambda c: [_url(c)]),
     (re.compile(r"\bage\b", re.IGNORECASE), lambda c: ["30"]),
     (re.compile(r"\bfull[-_ ]?name\b|^name$|your[-_ ]?name|display[-_ ]?name|\bname\b", re.IGNORECASE),
-     lambda c: ["Hunt Tester", f"Hunt Tester {c['canary']}"]),
+     lambda c: [f"Hunt Tester {c['canary']}", "Hunt Tester"]),   # B3: canary first
     (re.compile(r"message|comment|description|\bbio\b|about|note|feedback|reason", re.IGNORECASE),
      lambda c: [f"Test note {c['canary']}", f"Test note {c['canary']} for a security test account."]),
     (re.compile(r"title|subject", re.IGNORECASE), lambda c: [f"Test {c['canary']}"]),
@@ -49,7 +59,7 @@ _SEMANTIC = [
 
 _TYPE_CANDIDATES = {
     "email": lambda c: [c["email"]] if c.get("email") else [f"{c['canary']}@example.com"],
-    "url": lambda c: [f"https://example.com/{c['canary']}"],
+    "url": lambda c: [_url(c)],
     "tel": lambda c: ["+14155550123", "4155550123", "+1 415 555 0123", "04155550123"],
     "date": lambda c: ["1990-01-15"],
     "datetime-local": lambda c: ["2030-01-15T10:30"],

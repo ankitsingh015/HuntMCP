@@ -20,9 +20,9 @@ from __future__ import annotations
 
 import asyncio
 import re
-import secrets
 from urllib.parse import urlsplit
 
+import canary_ledger
 import form_fill_logic as F
 import live_window as LW
 import session_capture
@@ -138,7 +138,31 @@ def _identity_ctx(live) -> dict:
         email = session_capture.roster_entry(live.label).get("expected_email")
     except (KeyError, ValueError):
         email = None
-    return {"canary": "hmc" + secrets.token_hex(4), "email": email if isinstance(email, str) else None}
+    try:
+        oob = canary_ledger.oob_domain()
+    except Exception:  # noqa: BLE001 -- no listener: the harmless example.com URL
+        oob = None
+    return {"canary": canary_ledger.new_token(), "email": email if isinstance(email, str) else None,
+            "tokens": {}, "oob_domain": oob, "page_url": ""}
+
+
+def _field_ctx(ctx: dict, key: str) -> dict:
+    """B3: every field gets its own canary (same field on a retry: same token)."""
+    tokens = ctx.setdefault("tokens", {})
+    if key not in tokens:
+        tokens[key] = canary_ledger.new_token()
+    return {**ctx, "canary": tokens[key]}
+
+
+def _ledger(live, ctx: dict, key: str, token: str, value: str) -> None:
+    """Record the field's canary once it is actually typed (ledger: identity,
+    field, page; the object id is linked later by the response tap)."""
+    if token not in value:
+        return
+    try:
+        canary_ledger.record(token, live.label, key, page=ctx.get("page_url") or "", source="fill_form")
+    except Exception:  # noqa: BLE001, S110 -- the ledger never breaks a fill
+        pass
 
 
 async def _fill_fields(live, fields, ctx, attempts, overrides, secret_overrides, new_password,
@@ -213,11 +237,13 @@ async def _fill_fields(live, fields, ctx, attempts, overrides, secret_overrides,
                 continue
             if info.get("has_value") and key not in retrying:
                 continue
-            val = F.pick_value(info, ctx, att)
+            fctx = _field_ctx(ctx, key)
+            val = F.pick_value(info, fctx, att)
             if val is None:
                 problems.append(f"{key}: no test value fits its constraints")
                 continue
             await h.fill(val, timeout=LW._ACT_TIMEOUT_MS)
+            _ledger(live, ctx, key, fctx["canary"], val)
             lines.append(f"{key}: {info.get('type') or info.get('tag')} <- {val[:80]}")
         except LW.LiveWindowError as e:
             problems.append(f"{key}: {e}")
@@ -271,7 +297,8 @@ async def fill_form(live, page, ref: str = "", overrides: dict | None = None, su
     outcome: no_form | filled (submit=False) | submitted | validation_failed |
     held | signup_wall | needs_human | needs_code."""
     ctx = _identity_ctx(live)
-    lines: list[str] = [f"canary for this fill: {ctx['canary']}"]
+    lines: list[str] = ["canaries: one per field (hmc + 8 hex), recorded in the engagement's canary ledger"
+                        + ("; URL fields point at the canary OOB listener" if ctx.get("oob_domain") else "")]
     max_steps = max(1, min(int(max_steps or 1), MAX_STEPS))
     step = 0
     while step < max_steps:
@@ -294,6 +321,7 @@ async def fill_form(live, page, ref: str = "", overrides: dict | None = None, su
                             for _h, i in fillable):
                 return {"outcome": "needs_code", "lines": lines + [
                     "this step asks for a one-time code (use_mail with this field's ref, or the human)"]}
+            ctx["page_url"] = page.url
             filled, problems = await _fill_fields(live, fields, ctx, attempts, overrides or {},
                                                   secret_overrides or {}, new_password, retrying)
             tag = f"step {step}" + (f", retry {attempt}" if attempt else "")
