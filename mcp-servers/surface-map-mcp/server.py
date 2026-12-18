@@ -182,8 +182,10 @@ def coverage_status() -> str:
     secure', and is bounded by what the surface map has discovered."""
     m = coverage_manifest.compute_manifest()
     c = m["counts"]
-    lines = [(f"Coverage: {c['covered']} covered, {c['na']} N/A, {c['tested']} tested "
-              f"(nothing found), {c['open']} open.")]
+    # The first sentence keeps its pre-#247 shape (the lab oracle in
+    # tests/lab/lab_calls.py matches it); the tested count follows it.
+    lines = [(f"Coverage: {c['covered']} covered, {c['na']} N/A, {c['open']} open. "
+              f"Tested (nothing found): {c['tested']}.")]
     if m["open_cells"]:
         lines.append("Open (node x class) cells still to test or mark N/A:")
         lines += _fmt_open_cells(m["open_cells"])
