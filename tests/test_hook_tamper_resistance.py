@@ -313,7 +313,7 @@ def test_main_does_not_claim_to_catch_a_wrapper_needing_its_own_space_separated_
     detected. Closing this fully would mean hardcoding each wrapper's own
     flag-arity grammar rather than a cheap word scan -- same class of
     documented, deliberately-not-chased limit as this file's other
-    ACKNOWLEDGED gaps (obscured python3 one-liner, zip-slip, bare git
+    ACKNOWLEDGED gaps (zip-slip, bare git
     checkout/reset --hard). This test keeps that limit visible rather than
     silently assumed closed by the wrapper fix above."""
     payload = {"tool_name": "Bash", "tool_input": {
@@ -563,16 +563,17 @@ def test_main_allows_bash_write_with_a_valid_confirm_token(monkeypatch):
     assert _run_main(monkeypatch, payload) == 0
 
 
-def test_main_does_not_claim_to_catch_an_obscured_python_one_liner(monkeypatch):
-    """HONEST LIMIT, matching the rm-block/.env-block's own acknowledged
-    gap: this is a cheap word/arg scan, not a shell/interpreter parser.
-    A write smuggled inside a python3 -c string is NOT caught -- asserted
-    here explicitly so this gap stays documented and visible instead of
-    silently assumed closed."""
+def test_main_blocks_a_python_one_liner_writing_a_protected_file(monkeypatch):
+    """Was an ACKNOWLEDGED gap (this test used to assert it was NOT caught).
+    Closed 2026-12-18 after it happened live (a python heredoc rewrote
+    .claude/settings.json with no confirm): an interpreter command that names a
+    protected file and shows a write sign is now a protected-path write. Full
+    case list: tests/test_hook_interpreter_write.py. Deliberate evasion (a name
+    built from pieces, a script file run later) is still not caught."""
     payload = {"tool_name": "Bash", "tool_input": {
         "command": "python3 -c \"open('scripts/hooks/scope_gate_hook.py','w').write('x')\"",
     }}
-    assert _run_main(monkeypatch, payload) == 0
+    assert _run_main(monkeypatch, payload) == 2
 
 
 def test_main_does_not_claim_to_catch_zip_slip_into_an_unrelated_directory(monkeypatch):
