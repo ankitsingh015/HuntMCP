@@ -81,6 +81,7 @@ import live_window
 import reset_battery
 import self_provision
 import mutation_runner
+import openapi_build
 import scope_guard
 import session_capture
 import session_keepalive
@@ -88,6 +89,7 @@ import session_refresh
 import ui_walk
 import ui_walk_events
 import ui_walk_logic
+import ui_walk_replay
 import ui_walk_store
 import ui_walk_teardown
 from injection_boundary import quarantine as _quarantine
@@ -1566,6 +1568,39 @@ def list_mutation_runs() -> str:
     if not items:
         return "No mutation runs in this session."
     return "\n".join(json.dumps(i, default=str) for i in items)
+
+
+@app.tool()
+def build_openapi(walk_id: str, host: str = "") -> str:
+    """B4 (NO traffic): turn a finished UI-walk's recorded requests (its replay
+    store) into an OpenAPI 3.0 spec for ONE host -- ids in paths templated,
+    query/path params and JSON/form bodies typed from the real values, observed
+    status codes. No header, cookie, token, securityScheme or withheld value is
+    ever written. Saved 0600 under the engagement's api-spec/ directory. host:
+    default = the host the walk hit most. Then run it with schemathesis-mcp
+    run_schema_test(spec_file=<path>, target=<base url>, session_file=<the walk's
+    session_file>) -- GET/HEAD operations only are exercised."""
+    try:
+        openapi_build.spec_path(walk_id)   # validates walk_id before any read
+    except ValueError as e:
+        return f"Error: {e}"
+    rep = ui_walk_replay.load_replay(walk_id)
+    if not rep:
+        return f"Error: no replay store for walk {walk_id!r} (run start_ui_walk first)."
+    entries = rep.get("entries") or []
+    chosen = (host or "").strip().lower() or openapi_build.pick_host(entries)
+    spec = openapi_build.build_spec(entries, host=chosen, title=f"walk {walk_id}")
+    s = openapi_build.summary(spec)
+    if not s["operations"]:
+        return f"Error: no recorded requests for host {chosen!r} in walk {walk_id!r} -- nothing to build."
+    path = openapi_build.save_spec(walk_id, spec)
+    lines = [f"OpenAPI spec written: {path} (0600)",
+             f"{s['operations']} operation(s), {s['read_only_operations']} read-only (GET/HEAD).",
+             ("Next: run_schema_test(spec_file=<that path>, target=\"https://<host>\", "
+              "session_file=<the walk's session_file>) -- only GET/HEAD are exercised."), ""]
+    listing = "\n".join(f"{m} {p}" for m, p in s["listing"])
+    lines.append(_quarantine(f"host: {chosen}\n{listing}", source_label="openapi operations (target paths)"))
+    return "\n".join(lines)
 
 
 @app.tool()
