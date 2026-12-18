@@ -961,6 +961,27 @@ def _tar_extracts(words: list[str]) -> bool:
     return True
 
 
+_UNZIP_READONLY_LETTERS = frozenset("ltvzq")
+_UNZIP_MODE_LETTERS = frozenset("ltvz")
+
+
+def _unzip_reads_only(words: list[str]) -> bool:
+    """#219: True only when every option is a short cluster of list/test/
+    verbose-list/comment/quiet letters and at least one is a real mode (l/t/v/z;
+    `-q` alone extracts). Checked by hand: these modes write no file, not even
+    with `-o`/`-d` passed via $UNZIP. Any other option (-d, -o, -x, -p, a long
+    option, ...) -> False, so the normal extraction checks run."""
+    mode = False
+    for w in words:
+        if not w.startswith("-"):
+            continue
+        letters = w[1:]
+        if not letters or w.startswith("--") or not set(letters) <= _UNZIP_READONLY_LETTERS:
+            return False
+        mode = mode or bool(set(letters) & _UNZIP_MODE_LETTERS)
+    return mode
+
+
 _MAX_EXPANSIONS = 64
 
 
@@ -1104,6 +1125,8 @@ def _engagement_plant_hit(words: list[str], first: str, cwd: str | None = None,
         return None
     if first == "tar" and not _tar_extracts(rest):
         return None  # creating/listing an archive FROM an engagement dir writes nothing into it
+    if first == "unzip" and _unzip_reads_only(rest):
+        return None  # #219: unzip -l/-t/-v/-z only list or test, never write
     # Any word that could be (or carry) the extraction directory: plain words,
     # option values, and attached -C/-d/-o values. Inside the engagements root
     # (or unknowable, or extracting into a cwd inside it) -> inspect the archive.
@@ -1377,6 +1400,181 @@ def _shell_tokens(command: str) -> list[tuple[str, bool]] | None:
     return tokens
 
 
+# #219: a heredoc fed to one of these only turns its body into text (a file or
+# stdout); every other consumer (bash, python, xargs, curl -K -, ...) may run it.
+_HEREDOC_SINKS = frozenset({"cat", "tee"})
+# Any of these ANYWHERE else in the same command could run the text just
+# written (`cat > x.sh <<'EOF' ... EOF; bash x.sh`): keep the full scan then.
+_HEREDOC_RUNNERS = frozenset({
+    "bash", "sh", "zsh", "dash", "ksh", "fish", "busybox", "python", "python2", "python3",
+    "node", "deno", "bun", "perl", "ruby", "php", "lua", "source", ".", "eval", "exec",
+    "xargs", "chmod", "env", "sudo", "doas", "nohup", "setsid", "timeout", "nice",
+    "command", "builtin", "parallel", "watch", "make", "awk", "gawk", "sed", "osascript",
+})
+_HEREDOC_OP_RE = re.compile(
+    r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|(\\?)([^\s;&|<>()'\"`\\]+))")
+_SUBSTITUTION_MARKS = ("$(", "`", "<(", ">(")
+
+
+def _strip_inert_heredocs(command: str) -> str | None:
+    """#219: `command` with every heredoc BODY removed, when each body is only
+    text that cannot run -- else None (the caller keeps its old, conservative
+    behaviour). A heredoc is inert only if ALL hold:
+      * the `<<` is a real operator (not inside quotes or a comment), the
+        delimiter parses and its terminator line exists;
+      * the delimiter is quoted (`'EOF'`, `"EOF"`, `\\EOF`), or the body has no
+        `$(`, backtick, `<(`/`>(` (an unquoted body's substitutions RUN);
+      * it feeds `cat`/`tee` directly, and that command is not piped onward;
+      * nothing else in the same command can run the text: no interpreter/
+        wrapper (_HEREDOC_RUNNERS), no path-invoked program (`./x.sh`), and no
+        command substitution anywhere outside the removed bodies.
+    The rest of the command (the heredoc line itself, everything after the
+    terminator, every redirect target) is returned unchanged and is scanned
+    exactly as before. Same honesty as _plant_scan: this reads text; a script
+    written now and run in a LATER call is not visible here (as with the Write
+    tool or `printf > x.sh` today)."""
+    if "<<" not in command:
+        return command
+    if "$'" in command:
+        return None  # ANSI-C quoting (`\'` inside) is not tracked here (code review)
+    out: list[str] = []
+    heredocs: list[tuple[str, bool, str]] = []  # (marker, quoted, body)
+    pending: list[tuple[str, bool, bool, str]] = []  # (delim, strip_tabs, quoted, marker)
+    quote: str | None = None
+    word_started = False
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            out.append(c)
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if c == "\\" and i + 1 < n:
+                out.append(command[i:i + 2])
+                i += 2
+                continue
+            out.append(c)
+            if c == '"':
+                quote = None
+            i += 1
+            continue
+        if c == "\\":
+            out.append(command[i:i + 2])
+            i += 2
+            word_started = True
+            continue
+        if c in "'\"":
+            quote = c
+            out.append(c)
+            word_started = True
+            i += 1
+            continue
+        if c == "#" and not word_started:
+            j = command.find("\n", i)
+            j = n if j < 0 else j
+            out.append(command[i:j])  # a comment: its `<<` is not an operator
+            i = j
+            continue
+        if command.startswith("<<", i):
+            if command.startswith("<<<", i):
+                return None  # here-string: not handled here
+            m = _HEREDOC_OP_RE.match(command, i)
+            if not m:
+                return None
+            strip_tabs = m.group(1) == "-"
+            if m.group(2) is not None:
+                delim, quoted = m.group(2), True
+            elif m.group(3) is not None:
+                delim, quoted = m.group(3), True
+            else:
+                delim, quoted = m.group(5), m.group(4) == "\\"
+            # a delimiter glued to more quoted text (E"OF") is not parsed here
+            if m.end() < n and command[m.end()] in "'\"\\":
+                return None
+            marker = f"__HMC_HEREDOC_{len(heredocs) + len(pending)}__"
+            pending.append((delim, strip_tabs, quoted, marker))
+            out.append(f" {marker} ")
+            i = m.end()
+            word_started = False
+            continue
+        if c == "\n":
+            out.append("\n")
+            i += 1
+            word_started = False
+            for delim, strip_tabs, quoted, marker in pending:
+                body: list[str] = []
+                while True:
+                    if i >= n:
+                        return None  # no terminator line
+                    j = command.find("\n", i)
+                    j = n if j < 0 else j
+                    line = command[i:j]
+                    i = j + 1 if j < n else n
+                    if (line.lstrip("\t") if strip_tabs else line) == delim:
+                        break
+                    body.append(line)
+                heredocs.append((marker, quoted, "\n".join(body)))
+            pending = []
+            continue
+        out.append(c)
+        word_started = c not in " \t;&|()"
+        i += 1
+    if quote is not None or pending or not heredocs:
+        return None
+    skeleton = "".join(out)
+    # `((cat<<2))` is an arithmetic shift, not a heredoc (code review)
+    if any(s in skeleton for s in _SUBSTITUTION_MARKS) or "((" in skeleton:
+        return None
+    for _marker, quoted, body in heredocs:
+        if not quoted and any(s in body for s in _SUBSTITUTION_MARKS):
+            return None
+    tokens = _shell_tokens(skeleton)
+    if tokens is None:
+        return None
+    markers = {h[0] for h in heredocs}
+    fed: set[str] = set()
+    words: list[str] = []
+    skip_target = False
+    prev_op = ""
+    for text, is_op in tokens + [(";", True)]:
+        if is_op and text == "REDIR":
+            skip_target = True
+            continue
+        if not is_op:
+            if skip_target:
+                skip_target = False
+                if text in markers:
+                    return None
+                continue
+            words.append(text)
+            continue
+        group_markers = [w for w in words if w in markers]
+        plain = [w for w in words if w not in markers]
+        if group_markers:
+            head = plain[0] if plain else ""
+            if head not in _HEREDOC_SINKS or text in ("|", "|&"):
+                return None
+            fed.update(group_markers)
+        elif plain:
+            stripped = _strip_plant_wrappers(list(plain)) or plain
+            for w in (plain[0], stripped[0]):
+                if "/" in w or w.rsplit("/", 1)[-1] in _HEREDOC_RUNNERS:
+                    return None
+            # `( cat <<'EOF' ... ) | httpx` -- a Tier-2 tool reading its targets
+            # from stdin (code review)
+            if prev_op in ("|", "|&") and stripped[0].rsplit("/", 1)[-1] in TIER2_BASH_TOOLS:
+                return None
+        words, skip_target, prev_op = [], False, text
+    if fed != markers:
+        return None
+    for marker in markers:
+        skeleton = skeleton.replace(f" {marker} ", " ")
+    return skeleton
+
+
 def _plant_scan(command: str) -> Path | None:
     """Run _engagement_plant_hit() on every simple command, following `cd`/
     `pushd`/`popd` (and restoring the cwd when a `( ... )` subshell closes) so
@@ -1391,7 +1589,11 @@ def _plant_scan(command: str) -> Path | None:
     or `eval` content. It stops ordinary and naive plants; it is not a boundary
     against an agent actively working around it (see rce_confirm's HONEST LIMITS)."""
     start: str | None = _PAYLOAD_CWD or str(_REPO_ROOT)
-    tokens = _shell_tokens(command)
+    # #219: a heredoc whose body is only text for a file (`cat > notes.md
+    # <<'EOF'`) no longer makes the whole command untrackable -- its body
+    # lines (`unzip -l x.zip`, `tar -xf ...` written as prose) are not run.
+    skeleton = _strip_inert_heredocs(command) if "<<" in command else command
+    tokens = _shell_tokens(skeleton) if skeleton is not None else None
     trackable = tokens is not None
     if tokens is None:
         start = None
@@ -1692,7 +1894,21 @@ def _bash_basenames(command: str) -> set[str]:
         words = shlex.split(command)
     except ValueError:
         words = command.split()
-    return {w.rsplit("/", 1)[-1] for w in words}
+    out = set()
+    for w in words:
+        out.add(w.rsplit("/", 1)[-1])
+        # #219: shlex keeps a tool glued to `$(`, a backtick or `(` as one word
+        # (`x=$(curl`, `` `curl ``, `(curl`), so the Tier-2 check used to be
+        # skipped for it entirely. Only a glue at the START of the word counts
+        # (code review): splitting everywhere also hit prose like "(curl)" or
+        # "`curl`" inside a quoted commit/PR message and blocked it.
+        m = _GLUED_TOOL_RE.match(w)
+        if m:
+            out.add(m.group(1).rsplit("/", 1)[-1])
+    return out
+
+
+_GLUED_TOOL_RE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*=)?[$(`{]+([^\s$(`{)};&|<>'\"]+)")
 
 
 # GitHub issue #129 (recurring false-positive scope block across engagements):
@@ -2103,7 +2319,14 @@ def _contacted_text(command: str) -> str | None:
     Everything else -- every other command, every other argument -- is kept and
     scope-checked as before. Returns None (caller keeps the old whole-command
     scan) when the command has a substitution (`$(...)`, backticks, `<(...)`)
-    or cannot be tokenized reliably."""
+    or cannot be tokenized reliably. A heredoc whose body is only text written
+    to a file is removed first (#219, see _strip_inert_heredocs); any other
+    heredoc still returns None."""
+    if "<<" in command:
+        stripped = _strip_inert_heredocs(command)
+        if stripped is None:
+            return None
+        command = stripped
     if "`" in command or "$(" in command or "<(" in command or ">(" in command:
         return None
     tokens = _shell_tokens(command)
