@@ -348,10 +348,19 @@ def _load_mcp_server(dashed_dir: str, module_name: str):
     return mod
 
 
+# Polling waits this much LONGER than the tool's own timeout. With equal clocks
+# the poll could expire first under full-suite podman load (seen: dalfox patched
+# mode, "did not finish within 90s"; 27s when run alone) -- the tool's own
+# timeout result must win, so a real slowdown is reported by the tool itself.
+POLL_GRACE_S = 30
+
+
 def _poll_mcp_tool(check_scan_fn, start_result: str, timeout_s: int = 120) -> str:
+    """`timeout_s` is the TOOL's own timeout; polling allows POLL_GRACE_S more."""
     m = re.search(r'job_id="([^"]+)"', start_result)
     assert m, f"could not find job_id in: {start_result!r}"
     job_id = m.group(1)
+    timeout_s += POLL_GRACE_S
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         result = check_scan_fn(job_id)
