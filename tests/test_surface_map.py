@@ -78,3 +78,26 @@ def test_default_path_uses_resolve(tmp_path, monkeypatch):
     nid = surface_map.add_node("host", "y", "host:y")
     assert os.path.exists(target)
     assert surface_map.get_node(nid)["label"] == "y"
+
+
+def test_mark_tested_requires_how_and_survives_reload(tmp_path):
+    import pytest
+    p = str(tmp_path / "m.json")
+    nid = surface_map.add_node("input", "?q", "input:q", path=p)
+    with pytest.raises(ValueError):
+        surface_map.mark_tested(nid, "xss", "   ", path=p)
+    with pytest.raises(ValueError):
+        surface_map.mark_tested(nid, "", "ran it", path=p)
+    assert surface_map.mark_tested(nid, "xss", "  12 payloads, encoded  ", path=p) is True
+    assert surface_map.get_node(nid, path=p)["tested"] == {"xss": "12 payloads, encoded"}
+    assert surface_map.mark_tested(999, "xss", "x", path=p) is False
+
+
+def test_clear_tested_reopens_a_cell(tmp_path):
+    p = str(tmp_path / "m.json")
+    nid = surface_map.add_node("input", "?q", "input:q", path=p)
+    surface_map.mark_tested(nid, "xss", "payloads, nothing", path=p)
+    assert surface_map.clear_tested(nid, "xss", path=p) is True
+    assert surface_map.get_node(nid, path=p)["tested"] == {}
+    assert surface_map.clear_tested(nid, "xss", path=p) is True  # idempotent on a known node
+    assert surface_map.clear_tested(999, "xss", path=p) is False

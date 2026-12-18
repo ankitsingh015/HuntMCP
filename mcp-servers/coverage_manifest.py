@@ -48,7 +48,26 @@ BATTERY_BY_KIND: dict[str, set[str]] = {
     "page": {"xss", "access-control", "csrf"},
     "input": {"xss", "sqli"},
     "action": {"csrf", "idor", "access-control", "business-logic"},
+    # #247: one API/product service (e.g. "Orders API"). Its battery is the
+    # authz ledger: every non-owner role x verb, plus revoke-then-retry.
+    "service": set(),
 }
+
+# #247 role topology. The owner is the baseline every other role is compared
+# against, so it has no cells of its own. A role the app genuinely lacks is
+# closed with mark_na and a reason -- never silently dropped.
+AUTHZ_ROLES: tuple[str, ...] = ("read-only", "zero-permission", "other-tenant")
+AUTHZ_VERBS: tuple[str, ...] = ("read", "write", "delete")
+REVOKED_CELL = "authz:revoked:read"
+
+
+def authz_cell(role: str, verb: str) -> str:
+    """Canonical authz ledger class key, e.g. authz:read-only:write."""
+    return f"authz:{role}:{verb}"
+
+
+def authz_battery() -> set[str]:
+    return {authz_cell(r, v) for r in AUTHZ_ROLES for v in AUTHZ_VERBS} | {REVOKED_CELL}
 
 # Alias groups: canonical key -> the surface forms (normalized) that mean it.
 # Used both to match a finding's free-form vuln_class to a battery class and to
@@ -134,6 +153,8 @@ def required_classes(node: dict) -> set[str]:
     # whatever kind of node recorded it.
     if (node.get("meta") or {}).get("classification") == "destructive":
         floor.add("business-logic")
+    if node.get("kind") == "service":
+        floor |= authz_battery()
     return floor | _classes_in_text(node.get("precedent"))
 
 
@@ -165,47 +186,61 @@ def _node_endpoint(node: dict) -> str:
     return _normalize_endpoint(meta.get("endpoint") or node.get("label") or "")
 
 
+def _recorded_reason(recorded: dict, cls: str) -> str | None:
+    """The non-empty reason recorded for a class matching `cls`, else None."""
+    return next(
+        (r for k, r in recorded.items() if isinstance(r, str) and r.strip() and _class_matches(k, cls)),
+        None,
+    )
+
+
 def compute_manifest(db_path: str | None = None, map_path: str | None = None) -> dict:
     """Join the surface-map node inventory with case_store's evidence-backed
     findings into a per-(node x required-class) coverage manifest + exhaustion
     verdict. Offline, read-only.
 
-    A cell (node, class) is:
-      - na      iff the node records an N/A for a matching class WITH a
-                non-empty reason;
+    A cell (node, class) is, in this order of precedence:
       - covered iff some evidence-backed finding F matches the class AND is
                 linked to the node -- either F.id is in node['findings']
                 (an explicit attach_finding link, the robust join) OR F's
                 normalized endpoint equals the node's (the fallback join);
-      - open    otherwise.
+      - na      iff the node records an N/A for a matching class WITH a
+                non-empty reason;
+      - tested  iff the node records a mark_tested entry (#247) for a
+                matching class WITH a non-empty `how` -- tried, nothing
+                found; this is NOT "secure";
+      - open    otherwise ("not reached").
     exhausted = no open cell across all nodes (vacuously True for an empty map).
     """
     nodes_in = surface_map.load_map(map_path).get("nodes", [])
     ebf = coverage_signal.evidence_backed_findings(db_path)
 
     out_nodes: list[dict] = []
-    counts = {"covered": 0, "na": 0, "open": 0}
+    counts = {"covered": 0, "na": 0, "tested": 0, "open": 0}
     open_cells: list[dict] = []
 
     for node in nodes_in:
         nep = _node_endpoint(node)
         fids = set(node.get("findings") or [])
         na = node.get("na") or {}
+        tested = node.get("tested") or {}
         cells = []
         for cls in sorted(required_classes(node)):
-            reason = next(
-                (r for k, r in na.items() if isinstance(r, str) and r.strip() and _class_matches(k, cls)),
-                None,
+            covered = any(
+                _class_matches(f["vuln_class"], cls)
+                and (f["id"] in fids or (nep and _normalize_endpoint(f["endpoint"]) == nep))
+                for f in ebf
             )
-            if reason is not None:
+            reason = None if covered else _recorded_reason(na, cls)
+            how = None if covered or reason is not None else _recorded_reason(tested, cls)
+            if covered:
+                state, extra = "covered", {}
+            elif reason is not None:
                 state, extra = "na", {"reason": reason}
+            elif how is not None:
+                state, extra = "tested", {"how": how}
             else:
-                covered = any(
-                    _class_matches(f["vuln_class"], cls)
-                    and (f["id"] in fids or (nep and _normalize_endpoint(f["endpoint"]) == nep))
-                    for f in ebf
-                )
-                state, extra = ("covered" if covered else "open"), {}
+                state, extra = "open", {}
             counts[state] += 1
             cells.append({"vuln_class": cls, "state": state, **extra})
             if state == "open":

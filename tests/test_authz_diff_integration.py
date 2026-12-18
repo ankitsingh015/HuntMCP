@@ -452,6 +452,79 @@ def test_matrix_tool_writes_the_audit_log_on_every_path(env, vulnerable_app, mon
     assert len([e for e in lines if "replay_authz_matrix" in json.dumps(e)]) == 2
 
 
+def _role_ids():
+    return json.dumps([
+        {"name": "bobby", "bearer_token": BOB, "role": "other-tenant"},
+        {"name": "carol", "bearer_token": CAROL, "role": "zero-permission"},
+        {"name": "root", "bearer_token": ADMIN, "should_have_access": True}])
+
+
+def test_matrix_node_id_marks_protected_roles_tested_in_patched_mode(env, patched_app, monkeypatch, tmp_path):
+    import coverage_manifest
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    mp = str(tmp_path / "surface-map.json")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", mp)
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    out = _matrix_call(patched_app, ids=_role_ids(), node_id=nid)
+    assert "authz:other-tenant:read -> tested" in out and "authz:zero-permission:read -> tested" in out
+    tested = surface_map.get_node(nid)["tested"]
+    assert set(tested) == {"authz:other-tenant:read", "authz:zero-permission:read"}  # root had no role
+    assert all("PROTECTED" in v for v in tested.values())
+    cells = {c["vuln_class"]: c["state"] for c in
+             coverage_manifest.compute_manifest(map_path=mp, db_path=str(tmp_path / "none.db"))["nodes"][0]["cells"]}
+    assert cells["authz:other-tenant:read"] == "tested" and cells["authz:read-only:read"] == "open"
+    for tok in (ALICE, BOB, CAROL, ADMIN):
+        assert all(tok not in v for v in tested.values())
+
+
+def test_matrix_node_id_leaves_leaked_roles_open_in_vulnerable_mode(env, vulnerable_app, monkeypatch, tmp_path):
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "surface-map.json"))
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    out = _matrix_call(vulnerable_app, ids=_role_ids(), node_id=nid)
+    assert "authz:other-tenant:read left OPEN (bobby: LEAKED)" in out
+    assert surface_map.get_node(nid)["tested"] == {}
+
+
+def test_matrix_rejects_an_unknown_role_without_requests(env, vulnerable_app, monkeypatch):
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    out = _matrix_call(vulnerable_app, ids=json.dumps([{"name": "b", "bearer_token": BOB, "role": "admin"}]))
+    assert "ERROR" in out and vulnerable_app.request_log == []
+
+
+@pytest.mark.parametrize("role", ["revoked", "zero-permission", "other-tenant"])
+def test_matrix_rejects_should_have_access_on_a_no_access_role(env, vulnerable_app, monkeypatch, role):
+    # EXPECTED_ACCESS on these roles would hide a real leak as a 'tested' ledger cell
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    ids = json.dumps([{"name": "b", "bearer_token": BOB, "role": role, "should_have_access": True}])
+    out = _matrix_call(vulnerable_app, ids=ids, node_id=1)
+    assert "ERROR" in out and vulnerable_app.request_log == []
+
+
+def test_matrix_read_only_expected_access_closes_its_cell(env, vulnerable_app, monkeypatch, tmp_path):
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "surface-map.json"))
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    ids = json.dumps([{"name": "root", "bearer_token": ADMIN, "role": "read-only", "should_have_access": True}])
+    out = _matrix_call(vulnerable_app, ids=ids, node_id=nid)
+    assert "authz:read-only:read -> tested" in out
+    assert "EXPECTED_ACCESS" in surface_map.get_node(nid)["tested"]["authz:read-only:read"]
+
+
+def test_matrix_leak_reopens_a_previously_tested_cell(env, vulnerable_app, monkeypatch, tmp_path):
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "surface-map.json"))
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    surface_map.mark_tested(nid, "authz:other-tenant:read", "earlier pass: PROTECTED 404")
+    out = _matrix_call(vulnerable_app, ids=_role_ids(), node_id=nid)
+    assert "authz:other-tenant:read left OPEN (bobby: LEAKED)" in out
+    assert "authz:other-tenant:read" not in surface_map.get_node(nid)["tested"]
+
+
 # --- sixth/seventh review: the human token is bound to the exact workflow ----------------------
 
 def test_the_blocked_message_shows_what_would_be_sent_and_the_fingerprint_to_confirm(confirm_env, vulnerable_app):

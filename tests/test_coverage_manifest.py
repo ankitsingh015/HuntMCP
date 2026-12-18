@@ -71,7 +71,7 @@ def test_exhausted_true_when_empty_map(tmp_path):
     out = coverage_manifest.compute_manifest(db_path=_db(tmp_path), map_path=_mp(tmp_path))
     assert out["exhausted"] is True
     assert out["open_cells"] == []
-    assert out["counts"] == {"covered": 0, "na": 0, "open": 0}
+    assert out["counts"] == {"covered": 0, "na": 0, "tested": 0, "open": 0}
 
 
 def test_cell_covered_via_attached_finding(tmp_path):
@@ -174,3 +174,66 @@ def test_page_input_action_nodes_gate_exhaustion(tmp_path):
     open_cells = {(c["node_id"], c["vuln_class"]) for c in m["open_cells"]}
     assert len(open_cells) == 3 + 2 + 4
     assert m["exhausted"] is False
+
+
+# ---- #247 ledger: tested state + service authz cells ----------------------
+
+def _cell(out, nid, cls):
+    node = next(n for n in out["nodes"] if n["node_id"] == nid)
+    return next(c for c in node["cells"] if c["vuln_class"] == cls)
+
+
+def test_tested_cell_closes_without_finding(tmp_path):
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("input", "?q", "input:q", path=mp)
+    surface_map.mark_tested(nid, "xss", "dalfox + manual 12 payloads, encoded", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    cell = _cell(out, nid, "xss")
+    assert cell["state"] == "tested" and "dalfox" in cell["how"]
+    assert _cell(out, nid, "sqli")["state"] == "open"
+    assert out["exhausted"] is False
+    surface_map.mark_tested(nid, "sqli", "sqlmap level 3, nothing", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert out["exhausted"] is True
+    assert out["counts"]["tested"] == 2 and out["counts"]["open"] == 0
+
+
+def test_precedence_finding_over_na_over_tested(tmp_path):
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("input", "?id", "input:id", path=mp)
+    surface_map.mark_tested(nid, "xss", "tried", path=mp)
+    surface_map.mark_na(nid, "xss", "numeric only, never rendered", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert _cell(out, nid, "xss")["state"] == "na"
+    f = case_store.create_finding("xss", "?id", db_path=db)
+    case_store.add_evidence("response", "alert fired", finding_id=f["id"], db_path=db)
+    surface_map.attach_finding(nid, f["id"], path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert _cell(out, nid, "xss")["state"] == "covered"
+
+
+def test_service_node_gets_role_by_verb_authz_cells(tmp_path):
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("service", "Orders API", "svc:orders", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    classes = {c["vuln_class"] for c in out["nodes"][0]["cells"]}
+    assert classes == coverage_manifest.authz_battery()
+    assert "authz:read-only:write" in classes and "authz:zero-permission:delete" in classes
+    assert "authz:other-tenant:read" in classes and "authz:revoked:read" in classes
+    assert len(classes) == 10
+    # an other-tenant read test does NOT close the read-only or write cells
+    surface_map.mark_tested(nid, "authz:other-tenant:read", "matrix PROTECTED 404", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert _cell(out, nid, "authz:other-tenant:read")["state"] == "tested"
+    assert _cell(out, nid, "authz:read-only:read")["state"] == "open"
+    assert _cell(out, nid, "authz:other-tenant:write")["state"] == "open"
+
+
+def test_generic_class_does_not_close_authz_cells(tmp_path):
+    # a broad "access-control" N/A or test must not silently close role cells
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("service", "Storage API", "svc:storage", path=mp)
+    surface_map.mark_na(nid, "access-control", "looked fine", path=mp)
+    surface_map.mark_tested(nid, "idor", "A<->B swap 404", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert out["counts"]["open"] == 10

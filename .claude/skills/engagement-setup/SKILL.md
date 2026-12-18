@@ -140,6 +140,16 @@ this wrong costs a full round trip of account setup -- observed live (a past eng
 test), then one had to be demoted mid-engagement to make the vertical check
 possible at all.
 
+**Gate (#247, hunt-runbook step 3).** Authenticated testing needs the
+full topology: **owner, read-only, zero-permission, other-tenant**, recorded
+as `roles:` (role -> identity label) in `engagement.yaml`. If a role can't be
+built (invite 403, no self-signup, blocked creation), **stop and ask the
+human** -- they create it by hand or ask the program. Writing it off as "not
+a blocker" is not allowed: a past engagement tested only two separate orgs,
+skipped read-only / zero-permission / revoked members, and missed the authz
+bugs other hunters found in exactly that setup. If the app has no such role
+at all, `mark_na` its `authz:<role>:*` ledger cells with the reason.
+
 Tie-in: once the human has the right accounts, register them in the
 test-identity roster and capture each with `start_capture`/`finish_capture`
 (see the session-capture setup). Authenticated tools then consume each identity

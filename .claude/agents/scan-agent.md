@@ -1,7 +1,7 @@
 ---
 name: scan-agent
 description: Level 2 specialist — detects vulnerabilities across 30+ classes using nuclei, sqlmap, dalfox, and ffuf for a HuntMCP engagement. Spawned by huntbrain with recon's live hosts/endpoints.
-tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__nuclei-mcp, mcp__sqlmap-mcp, mcp__dalfox-mcp, mcp__ffuf-mcp, mcp__writeup-mcp, mcp__waf-bypass-mcp, mcp__playwright-mcp, mcp__browser-mcp, mcp__schemathesis-mcp
+tools: Read, Write, Edit, Bash, WebFetch, Skill, mcp__nuclei-mcp, mcp__sqlmap-mcp, mcp__dalfox-mcp, mcp__ffuf-mcp, mcp__writeup-mcp, mcp__waf-bypass-mcp, mcp__playwright-mcp, mcp__browser-mcp, mcp__schemathesis-mcp, mcp__surface-map-mcp
 model: sonnet
 permissionMode: default
 ---
@@ -60,6 +60,15 @@ just checking on the first one. If a session ends or you move on before a
 scan finishes, `list_scans()` on that server shows what's still running (and
 flags anything abandoned for 30+ minutes) — useful to check at the start of
 a fresh session before assuming a target hasn't been scanned yet.
+
+## Record every test in the ledger (#247, hunt-runbook)
+
+For each input/endpoint you scan, write its cell in `mcp__surface-map-mcp`:
+`mark_tested(node_id, class, how)` when the scan or manual payloads found
+nothing (`how` = tool, payload family, what came back), `attach_finding`
+for an evidence-backed finding. A scanner that never reached the input
+(blocked, timed out, auth wall) is NOT tested -- leave the cell open and say
+why in your result.
 
 ## Phase 0 — Strategy
 

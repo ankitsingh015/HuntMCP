@@ -16,6 +16,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import coverage_manifest
+import hunt_ledger
 import surface_map
 from mcp.server.fastmcp import FastMCP
 
@@ -31,7 +32,8 @@ def _fmt(node: dict) -> str:
 def add_node(kind: str, label: str, signature: str, parent_id: int = 0) -> str:
     """Record one discovered element of the target's surface. kind is one of
     host/endpoint/feature/flow/tech (plus page/input/action, emitted by
-    browser-mcp's UI-walk, #164); label is human text; signature is the
+    browser-mcp's UI-walk, #164, and service: one API/product service whose
+    authz ledger cells are role x verb, #247); label is human text; signature is the
     stable descriptor precedent is matched on (e.g. "upload:image",
     "auth:password-reset"). parent_id links it under another node (0 = top).
     Dedups on (kind, signature, parent): re-recording returns the same id."""
@@ -145,6 +147,34 @@ def mark_na(node_id: int, vuln_class: str, reason: str) -> str:
 
 
 @app.tool()
+def mark_tested(node_id: int, vuln_class: str, how: str) -> str:
+    """Record one (node, vuln_class) ledger cell as TESTED with nothing found
+    (#247). `how` is required: what you ran and what came back, e.g.
+    "replay_authz_matrix: read-only -> PROTECTED 403" or "sqlmap level 3 on
+    ?sort, no injection". Authz cells on a `service` node are named
+    authz:<role>:<verb> (roles read-only / zero-permission / other-tenant,
+    verbs read / write / delete) plus authz:revoked:read. Tested means "tried,
+    with this evidence" -- never "secure". A finding closes a cell by
+    attach_finding instead; a class that cannot apply uses mark_na."""
+    try:
+        ok = surface_map.mark_tested(node_id, vuln_class, how)
+    except ValueError as e:
+        return f"Error: {e}"
+    return (f"Marked node #{node_id} '{vuln_class.strip()}' tested: {how.strip()[:200]}"
+            if ok else f"No node #{node_id}.")
+
+
+@app.tool()
+def ledger() -> str:
+    """The #247 coverage ledger: every (node x class) cell as NOT REACHED /
+    tested / FINDING / n/a, plus role-topology gaps and whether skills, the
+    writeup RAG, lessons and idor-mcp were actually used. This is THE answer to
+    "did you skip anything?" / "is it secure?" / "are we done?" -- print it
+    instead of answering from memory."""
+    return hunt_ledger.format_ledger(hunt_ledger.build())
+
+
+@app.tool()
 def coverage_status() -> str:
     """The coverage manifest: how many (node x required-class) cells are
     covered (evidence-backed) / N/A / open, and the list of OPEN cells still to
@@ -152,7 +182,8 @@ def coverage_status() -> str:
     secure', and is bounded by what the surface map has discovered."""
     m = coverage_manifest.compute_manifest()
     c = m["counts"]
-    lines = [f"Coverage: {c['covered']} covered, {c['na']} N/A, {c['open']} open."]
+    lines = [(f"Coverage: {c['covered']} covered, {c['na']} N/A, {c['tested']} tested "
+              f"(nothing found), {c['open']} open.")]
     if m["open_cells"]:
         lines.append("Open (node x class) cells still to test or mark N/A:")
         lines += _fmt_open_cells(m["open_cells"])

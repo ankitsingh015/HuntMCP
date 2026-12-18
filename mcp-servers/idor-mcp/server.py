@@ -354,7 +354,7 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
 def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
                         owner_cookie_header: str = "", owner_bearer_token: str = "",
                         identities_json: str = "", emit_finding: bool = False,
-                        owner_label: str = "") -> str:
+                        owner_label: str = "", node_id: int = 0) -> str:
     """P3-VALAUTHZ identity matrix (feature-flagged: HUNTMCP_VALAUTHZ=1; off by default). The same
     owner-fetch-and-compare oracle as replay_authz_two_step, run once per declared identity against the
     OWNER's object: e.g. a same-tenant user, an admin, a user of another tenant. READ-ONLY (GET): a
@@ -369,7 +369,12 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
     are the same as replay_authz_two_step's (LEAKED is a CANDIDATE only, never CONFIRMED). A BLOCKED
     identity (scope) stops the rest of the matrix. Scope is checked before EVERY request.
     emit_finding=True records one DISCOVERED case_store finding per
-    wrongly-allowed identity. Requires scope-gate clearance first (Tier-2)."""
+    wrongly-allowed identity.
+    #247 ledger: pass node_id (a surface-map `service` node) and give each identity a "role" (one of
+    read-only, zero-permission, other-tenant, revoked); a PROTECTED or EXPECTED_ACCESS row then marks
+    that node's authz:<role>:read cell tested (should_have_access=true is only allowed for read-only).
+    Any other verdict (LEAKED, AMBIGUOUS, ...) re-opens the cell, even if an earlier run marked it
+    tested -- follow it up. Requires scope-gate clearance first (Tier-2)."""
     start = time.monotonic()
 
     def _done(text: str, requests: int = 0, rows=()) -> str:
@@ -387,6 +392,7 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
         if not isinstance(raw, list):
             raise TypeError("identities_json must be a JSON list")
         identities = []
+        roles: dict[str, str] = {}
         for entry in raw:
             if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
                 raise TypeError("each identity must be an object with a string name")
@@ -400,6 +406,16 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
             allowed = entry.get("should_have_access", False)
             if not isinstance(allowed, bool):
                 raise TypeError(f"should_have_access for {entry['name'][:32]!r} must be true or false")
+            role = entry.get("role")
+            if role is not None:
+                if role not in _LEDGER_ROLES:
+                    raise TypeError(f"role for {entry['name'][:32]!r} must be one of {sorted(_LEDGER_ROLES)}")
+                if allowed and role != "read-only":
+                    # only read-only may read the owner's object by policy; EXPECTED_ACCESS on any
+                    # other role would record a real leak as a tested ledger cell
+                    raise TypeError(f"role {role!r} for {entry['name'][:32]!r} cannot have "
+                                    "should_have_access=true (only read-only can)")
+                roles[entry["name"]] = role
             identities.append(authz_diff.MatrixIdentity(entry["name"], headers, allowed))
     except (ValueError, TypeError) as e:
         return _done(f"ERROR: invalid identities_json ({redact_text(str(e))}) -- no request was sent.")
@@ -424,7 +440,41 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
         emitted = authz_diff.emit_matrix_findings(rows, wf)
         lines.append(f"Findings recorded: {emitted} (DISCOVERED -- confirm independently before CONFIRMED)."
                      if emitted else "No finding recorded (no identity was wrongly allowed).")
+    if node_id:
+        lines += _record_ledger_cells(node_id, rows, roles, step2_url_template)
     return _done("\n".join(lines), total, rows)
+
+
+_LEDGER_ROLES = {"read-only", "zero-permission", "other-tenant", "revoked"}
+_LEDGER_CLOSING = {"PROTECTED", "EXPECTED_ACCESS"}
+
+
+def _record_ledger_cells(node_id: int, rows, roles: dict, step2_url_template: str) -> list[str]:
+    """#247: write each role-tagged matrix row into the surface-map ledger. Only a PROTECTED /
+    EXPECTED_ACCESS verdict closes a cell (tested); every other verdict leaves it open."""
+    import surface_map
+    out = []
+    for r in rows:
+        role = roles.get(r.name)
+        if not role:
+            continue
+        cell = f"authz:{role}:read"
+        if r.verdict not in _LEDGER_CLOSING:
+            try:
+                surface_map.clear_tested(node_id, cell)  # a stale 'tested' must not hide this result
+            except OSError as e:
+                out.append(f"Ledger: could not re-open {cell}: {e}")
+            out.append(f"Ledger: {cell} left OPEN ({r.name}: {r.verdict}) -- follow it up.")
+            continue
+        how = f"replay_authz_matrix {r.name}: {r.verdict} on {redact_text(step2_url_template)[:200]}"
+        try:
+            ok = surface_map.mark_tested(node_id, cell, how)
+        except (ValueError, OSError) as e:
+            out.append(f"Ledger: could not record {cell}: {e}")
+            continue
+        out.append(f"Ledger: node #{node_id} {cell} -> tested." if ok
+                   else f"Ledger: no surface-map node #{node_id}; {cell} not recorded.")
+    return out
 
 
 if __name__ == "__main__":

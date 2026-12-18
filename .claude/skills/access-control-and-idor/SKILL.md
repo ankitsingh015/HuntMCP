@@ -71,7 +71,13 @@ one user role, any GraphQL API, and any feature that moves money
    GUID/UUID enumeration (date/base64 prediction), and sequential loops.
 5. Replay every request across roles (user A vs. user B vs. admin) to
    find horizontal + vertical escalation, missing authorization, and BFLA
-   (a lower role calling admin functions).
+   (a lower role calling admin functions). For a whole service use
+   `mcp__idor-mcp` `replay_authz_matrix(..., node_id=<surface-map service
+   node>)` with each identity tagged `"role"` (read-only / zero-permission /
+   other-tenant / revoked): it fills the ledger's `authz:<role>:read` cells.
+   Then revoke a member (or a share/token) and re-run with that identity as
+   `"role": "revoked"` -- access that survives revocation is a real bug.
+   Record write/delete cells with `mark_tested` (hunt-runbook step 5).
 6. Assume the pattern exists elsewhere: an IDOR on `/api/user/ID` means
    `/api/order/ID`, `/api/file/ID`, and `/api/org/ID/members` are all
    worth testing too, across every resource type. Don't stop after one

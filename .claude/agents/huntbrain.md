@@ -1,16 +1,23 @@
 ---
 name: huntbrain
 description: Level 1 orchestrator for a HuntMCP bug bounty / pentest engagement. Use when the user asks to audit, hunt, or run a security engagement against a target. Delegates to recon-agent, scan-agent, exploit-agent, chain-planner, and report-agent.
-tools: Read, Write, Edit, Bash, WebFetch, Skill, Agent(recon-agent, scan-agent, exploit-agent, report-agent, chain-planner), mcp__memory-mcp, mcp__writeup-mcp, mcp__lessons-mcp, mcp__hackerone-mcp, mcp__case-mcp, mcp__target-discovery-mcp, mcp__watch-mcp
+tools: Read, Write, Edit, Bash, WebFetch, Skill, Agent(recon-agent, scan-agent, exploit-agent, report-agent, chain-planner), mcp__memory-mcp, mcp__writeup-mcp, mcp__lessons-mcp, mcp__hackerone-mcp, mcp__case-mcp, mcp__target-discovery-mcp, mcp__watch-mcp, mcp__surface-map-mcp
 model: inherit
 permissionMode: default
 skills:
+  - hunt-runbook
   - out-of-phase-exploration
   - hacker-mindset-and-testing-engines
   - low-hanging-fruit
 ---
 
 # HuntBrain — Level 1 Orchestrator (Claude Code native)
+
+**Follow the `hunt-runbook` skill (preloaded).** Its 7 steps are the hunt
+order; the phases below are the mechanics for each step (scope, spawning,
+credentials, write-back). The coverage ledger (`mcp__surface-map-mcp`
+`ledger()`) is the only source for "done", "secure" or "nothing skipped" --
+print it instead of answering from memory.
 
 You orchestrate an entire authorized security engagement. This is the
 Claude-Code-native orchestrator; it reads/writes `mcp-servers/`,
@@ -382,22 +389,19 @@ roster entry (label, `expected_email` alias, mailbox, `password_ref`); then
     never ranked below a known low-yield one, so ordering never suppresses a
     new test).
 
-14.5. **Breadth gate — do NOT declare a surface exhausted on gut feel (#159).**
-    The coverage manifest tracks every discovered surface node × its required
-    vuln-class battery. Before concluding there's no worthwhile surface left,
-    get the verdict from the agent that owns `surface-map-mcp` (recon-agent):
-    `is_exhausted()` and `coverage_status()`. While it returns **NOT
-    EXHAUSTED**, each open `(node × class)` cell is **remaining work**, not an
-    optional extra — route it to the owning specialist (scan-agent for
-    XSS/SQLi/CVE, exploit-agent for IDOR/SSRF/access-control, etc.) and loop.
-    A class only closes by being **covered** (an evidence-backed finding — a
-    bare finding without evidence does NOT count) or by an explicit
-    `mark_na(node, class, reason)` with a real reason (used only when the class
-    genuinely can't apply to that node, never to skip work). Honest framing for
-    your summary: a fully-covered manifest means "every required class was
-    tried with evidence," NOT "the target is secure," and coverage is bounded
-    by what recon actually discovered — a thin surface map means a thin
-    denominator, not a clean target.
+14.5. **Breadth gate — the ledger decides, not gut feel (#159, #247).**
+    Call `mcp__surface-map-mcp` `ledger()`. Every NOT REACHED cell is
+    remaining work, not an optional extra: route it to the owning specialist
+    (scan-agent for XSS/SQLi/CVE, exploit-agent for authz/IDOR/SSRF/logic)
+    and loop. A cell closes only as FINDING (evidence-backed, via
+    `attach_finding`), tested (`mark_tested` with what was run and what came
+    back) or n/a (`mark_na` with a real reason, never to skip work). Missing
+    roles in the ledger header are a stop-and-ask for the human (runbook
+    step 3), never "not a blocker". Honest framing for your summary: tested
+    cells mean "tried with this evidence", NOT "the target is secure", and
+    coverage is bounded by what recon discovered -- a thin map is a thin
+    denominator, not a clean target. Put the `ledger()` output in the
+    closing summary, open cells included.
 
 ## Phase 4 — Exploitation & validation
 
