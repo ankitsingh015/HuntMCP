@@ -100,6 +100,16 @@ def open_hypotheses(db_path: str | None = None) -> int | None:
     return sum(1 for h in raw.get("hypotheses", []) if h.get("status") in _OPEN_HYPOTHESIS)
 
 
+def thinking_summary(assumptions_path: str | None = None) -> dict | None:
+    """thinking-mcp (C1/C2) assumption ledger counts; None when nothing planned."""
+    try:
+        import assumption_loop
+        st = assumption_loop.status(path=assumptions_path)
+    except (ImportError, OSError, ValueError):
+        return None
+    return st if st["total"] else None
+
+
 def build(map_path: str | None = None, db_path: str | None = None,
           engagement_path: str | None = None, flow_trace_path: str | None = None) -> dict:
     roles = configured_roles(engagement_path)
@@ -110,6 +120,7 @@ def build(map_path: str | None = None, db_path: str | None = None,
         "roles_missing": [r for r in coverage_manifest.AUTHZ_ROLES if r not in roles],
         "knowledge": knowledge_usage(flow_trace_path),
         "open_hypotheses": open_hypotheses(db_path),
+        "thinking": thinking_summary(),
     }
 
 
@@ -131,6 +142,14 @@ def summary_lines(led: dict) -> list[str]:
             f"hypotheses logged {k['hypotheses_logged']}.")
     if led["open_hypotheses"]:
         lines.append(f"Open hypotheses: {led['open_hypotheses']}.")
+    t = led.get("thinking")
+    if t:
+        c = t["counts"]
+        lines.append(f"Thinking core (thinking-mcp): {t['total']} assumptions, {len(t['open'])} open, "
+                     f"{c['falsified']} falsified, {c['held']} held, {c['na']} n/a"
+                     + (" -- DONE." if t["done"] else " -- not done until every one is run or n/a."))
+    else:
+        lines.append("Thinking core (thinking-mcp): not started -- UI-walk each role, then seed_provenance().")
     return lines
 
 

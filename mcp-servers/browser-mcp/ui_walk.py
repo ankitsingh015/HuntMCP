@@ -820,6 +820,7 @@ class _Walker:
         await self.recorder.attach(self.context, self.page, scope=self.scope)
         self.context.on("page", self._attach_dialogs)
         label = self.identity_label()
+        self.inv["identity_label"] = label   # C2: which roster identity this walk's writers belong to
         if label:
             try:
                 import canary_tap

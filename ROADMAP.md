@@ -21,8 +21,7 @@ finding that is already confirmed, never as the main goal.
 
 ## How work is split
 
-**Hunt 70 / build 30.** Most time goes into real authorised engagements. Build work comes only from problems
-those engagements hit (the friction list), not from new ideas on paper.
+**Hunt 70 / build 30.** Most time goes into real authorised engagements.
 
 ## Steps
 
@@ -58,4 +57,3 @@ build session.
    fixed in a later build session.
 4. Every report needs real impact. Low/info classes are dropped unless the program asks for them, and one
    target gets at most 3 reports, strongest first.
-5. A new feature is built only when a real engagement needed it.

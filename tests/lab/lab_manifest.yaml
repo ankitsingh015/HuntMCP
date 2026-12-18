@@ -271,7 +271,7 @@ capability_exceptions:
   - reason: wraps a third-party/external service (HackerOne, GitHub, Shodan/Censys/VT, passive-DNS sources, interactsh); not local-only
     capabilities: [hackerone-mcp, github-security-mcp, osint-mcp, subfinder-mcp, oob-mcp, ws-rpc-mcp]
   - reason: local knowledge/state server with no target (RAG, hunt memory, lessons, chain planner, Burp import, recon diffing); candidate for a later no-target direct-call case, not a lab fixture
-    capabilities: [writeup-mcp, memory-mcp, lessons-mcp, chainer-mcp, burp-import-mcp, watch-mcp]
+    capabilities: [writeup-mcp, memory-mcp, lessons-mcp, chainer-mcp, burp-import-mcp, watch-mcp, thinking-mcp]
   - reason: needs a purpose-built fixture that does not exist yet (a WAF in front of a payload sink; a JS-challenge page)
     capabilities: [waf-bypass-mcp, playwright-mcp]
   - reason: LLM-read orchestration agent; no deterministic direct call exists, reached only by the monthly full run (step 4)

@@ -97,6 +97,30 @@ owner sees X", "Y must be unguessable", "partner Z is trusted for W") and
 chain ideas with `case-mcp log_hypothesis`. Blocked by scope -> turn it into
 a question for the program now, not at the end.
 
+**Thinking core (thinking-mcp, C1 + C2)** -- the trust gaps no scanner
+finds (staff panel changes an email that login then trusts, a legacy API
+changes a phone without OTP, a client-sent tenant id, a coupon that applies
+twice):
+1. UI-walk (`start_ui_walk`, map mode) once LOGGED OUT (login, reset,
+   OTP and signup forms only show there) and once per roster identity/role
+   -- owner, staff/support/admin if the program gives one, read-only,
+   other-tenant -- so every role's forms are seen.
+2. `seed_provenance()` -> `provenance_graph()`. Read it: add every writer or
+   reader the field names missed (`add_writer` / `add_reader`: support
+   tools, mobile/legacy APIs, invite and import flows, SSO).
+3. `next_assumptions()` -> run the top one's STEPS with the existing tools
+   (browser-mcp `live_request` / `run_mutations`, idor-mcp
+   `replay_authz_two_step`, roster mailboxes). Victims are roster identities
+   only. After the write step, `set_verification(writer, ...)` with what
+   you saw (applied at once? mail to old/new address?).
+4. `record_run(id, "test"|"control", hit, evidence)` judged ONLY against the
+   printed ORACLE: 3 test runs + 1 control run decide it. Falsified ->
+   case-mcp `create_finding`, then the boosted variants come next.
+   Inconclusive stays open: change one thing and retry.
+5. `thinking_status()` must say DONE (every assumption run or n/a with a
+   reason) before authz/logic testing is called finished. Write your own
+   assumptions with `add_assumption` for anything the graph does not cover.
+
 Loop: `ledger()` -> pick NOT REACHED cells -> test -> record -> repeat.
 
 ## 6. After each confirmed finding: variant hunt
