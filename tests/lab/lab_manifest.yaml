@@ -280,7 +280,7 @@ capability_exceptions:
     capabilities: [engagement-setup, hacker-mindset-and-testing-engines, attacker-thinking-primers, curl-decision-tree-and-persistence,
                    tool-usage-and-curl, knowledge-loading, bounty-report-writing, pre-submission-validation, methodology-framework-mapping,
                    writing-great-skills, out-of-phase-exploration, autonomous-research-loops, low-hanging-fruit, payloadsallthethings-checklist,
-                   misc-deep-cuts, deep-cut-surfaces]
+                   misc-deep-cuts, deep-cut-surfaces, hunt-runbook]
   - reason: skill for a vuln class listed under no_target above (no loopback fixture can model it)
     capabilities: [request-smuggling, subdomain-takeover, email-security, aws-cloud-services, kubernetes-and-container-security,
                    cicd-and-supply-chain, active-directory-and-network-pivot, post-exploitation, osint-and-secret-hunting]
