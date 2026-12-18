@@ -130,3 +130,52 @@ def test_tool_mark_na_rejects_empty_reason(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "m.json"))
     nid = int(srv.add_node("endpoint", "/api/x", "ep:x").split("#")[1].split(":")[0])
     assert srv.mark_na(nid, "sqli", "  ").startswith("Error:")
+
+
+# ---- #247 ledger tools ------------------------------------------------------
+
+def _isolate_ledger(tmp_path, monkeypatch, roles=None, trace=None):
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "m.json"))
+    monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", str(tmp_path / "case.db"))
+    monkeypatch.setenv("HUNTMCP_FLOW_TRACE", str(tmp_path / "flow_trace.jsonl"))
+    eng = tmp_path / "engagement.yaml"
+    eng.write_text("target: example.test\n" + (roles or ""))
+    monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(eng))
+    if trace is not None:
+        (tmp_path / "flow_trace.jsonl").write_text(
+            "\n".join(json.dumps(r) for r in trace) + "\n")
+
+
+def test_mcp_mark_tested_rejects_empty_how(tmp_path, monkeypatch):
+    _isolate_ledger(tmp_path, monkeypatch)
+    srv.add_node("input", "?q", "input:q")
+    assert srv.mark_tested(1, "xss", "  ").startswith("Error")
+    assert "tested" in srv.mark_tested(1, "xss", "dalfox, nothing")
+    assert srv.mark_tested(42, "xss", "x") == "No node #42."
+
+
+def test_ledger_shows_cells_roles_and_knowledge_use(tmp_path, monkeypatch):
+    trace = [
+        {"kind": "skill", "name": "access-control-and-idor"},
+        {"kind": "skill", "name": "code-review"},  # not a hunting skill
+        {"kind": "mcp_tool", "name": "mcp__writeup-mcp__query_rag", "server": "writeup-mcp", "tool": "query_rag"},
+        {"kind": "mcp_tool", "name": "mcp__idor-mcp__sweep_idor", "server": "idor-mcp", "tool": "sweep_idor"},
+    ]
+    _isolate_ledger(tmp_path, monkeypatch,
+                    roles="roles:\n  owner: alice\n  other-tenant: bob\n", trace=trace)
+    srv.add_node("service", "Orders API", "svc:orders")
+    srv.mark_tested(1, "authz:other-tenant:read", "matrix bob -> PROTECTED 404")
+    out = srv.ledger()
+    assert "9 open (not reached), 1 tested" in out
+    assert "MISSING read-only, zero-permission" in out
+    assert "hunting skills 1 (access-control-and-idor)" in out
+    assert "RAG lookups 1" in out and "idor-mcp calls 1" in out
+    assert "authz:read-only:read" in out and "NOT REACHED" in out
+    assert "matrix bob -> PROTECTED 404" in out
+
+
+def test_ledger_empty_map_never_implies_secure(tmp_path, monkeypatch):
+    _isolate_ledger(tmp_path, monkeypatch)
+    out = srv.ledger()
+    assert "nothing may be called secure" in out
+    assert "MISSING read-only, zero-permission, other-tenant, owner" in out

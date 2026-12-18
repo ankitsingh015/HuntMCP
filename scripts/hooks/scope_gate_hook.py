@@ -629,6 +629,10 @@ _PROTECTED_RELATIVE_PATHS = (
     "mcp-servers/redact.py",
     "scripts/hooks/flow_trace_hook.py",
     "mcp-servers/flow_trace.py",
+    # #247: the UserPromptSubmit reminder hook. Self-contained on purpose: it
+    # imports only engagement_paths + flow_trace (already protected), so the
+    # ledger modules it summarizes stay freely editable.
+    "scripts/hooks/runbook_hook.py",
     # B3: the trace hook also runs the canary ledger's tool-output scan
     # (case_store is deliberately NOT imported on that path).
     "mcp-servers/canary_ledger.py",
@@ -1686,6 +1690,179 @@ def _plant_scan(command: str) -> Path | None:
     return None
 
 
+# 2026-12-18 (option B, seen live): a protected file written from INSIDE an
+# interpreter -- `python3 - <<'EOF' ... open('.claude/settings.json','w') ...`,
+# `node -e "fs.writeFileSync(...)"`, `bash -c 'echo x > ...'` -- has no
+# destination word for the checks below to see. Rule: when the command runs an
+# interpreter, its text names a protected file, AND the text shows a write sign,
+# it counts as a protected-path write (so the human confirm token decides).
+# Reads, compiles and greps that only NAME a protected file stay allowed, and a
+# heredoc body that is only text for a file (#219, _strip_inert_heredocs) is
+# removed first, so notes that quote such a command are not blocked.
+# HONEST LIMIT: a name built from pieces, a script file run later, or encoded
+# text is still not seen -- this is a text scan, not an interpreter.
+_INTERPRETERS = frozenset({
+    "python", "python2", "python3", "pypy", "pypy3", "node", "nodejs", "deno", "bun",
+    "perl", "ruby", "php", "lua", "bash", "sh", "zsh", "dash", "ksh", "fish", "busybox",
+    "awk", "gawk", "mawk", "nawk", "eval", "exec", "source", ".", "xargs", "env",
+})
+_INTERPRETER_VERSIONED_RE = re.compile(r"^(?:python|pypy|perl|ruby|php|lua)\d[\d.]*$")
+# An interpreter may sit behind a runner (`uv run python`, `npx node`): look at
+# the first few words of each pipeline segment, not only the first one.
+_INTERPRETER_LOOKAHEAD = 6
+_PATH_TOKEN_RE = re.compile(r"[A-Za-z0-9_./~+-]+")
+# Python open(<target>, 'w'/'a'/'x'/'+'): its target can be checked directly.
+_OPEN_WRITE_RE = re.compile(
+    r"(?<![\w.])open\s*\(\s*(?:file\s*=\s*)?([^,()]+?)\s*,\s*(?:mode\s*=\s*)?[bfr]?['\"][rbt]*[wax+]")
+# Every other write sign: its target is not parsed, so any protected name in
+# the same statement counts (fail closed).
+_INTERPRETER_WRITE_SIGNS = tuple(re.compile(p) for p in (
+    r"\.open\s*\([^()]*?,\s*(?:mode\s*=\s*)?[bfr]?['\"][rbt]*[wax+]",   # io.open / codecs.open(.., 'w')
+    r"\.open\s*\(\s*(?:mode\s*=\s*)?['\"][rbt]*[wax+]",                 # pathlib Path(..).open('w')
+    r"\.write_(?:text|bytes)\s*\(",
+    r"\bos\.(?:open|replace|rename|renames|remove|unlink|chmod|chown|symlink|link|truncate)\s*\(",
+    r"\bshutil\.(?:copy\w*|move)\s*\(",
+    r"\.(?:unlink|chmod|rename|symlink_to|hardlink_to|touch)\s*\(",
+    r"\binplace\s*=\s*True\b",                                            # fileinput in-place
+    (r"\b(?:writeFile|appendFile|copyFile|createWriteStream|rename|unlink|chmod|symlink|truncate|rmSync)"
+     r"(?:Sync)?\s*\("),                                                  # node fs
+    r"\bFile\.(?:write|rename|delete|unlink|chmod|symlink)\b",            # ruby
+    r"\bFile\.open\s*\([^()]*,\s*['\"][wa]",
+    r",\s*['\"]\s*(?:>>?|\+<)",                                           # perl open(F, '>', ..)
+    r"\b(?:sed|perl|ruby)(?:\s+-[A-Za-z]+)*\s+(?:-[A-Za-z]*i[A-Za-z]*|--in-place)\b",  # in-place edit
+    r"\bprint\b[^\n;]*?>{1,2}\s*['\"]",                                   # awk print > "file"
+    r">{1,2}\s*['\"]?\$",                                                 # shell redirect into a variable
+    r"\b(?:cp|mv|install|ln|rsync|dd|truncate|chmod|chown|tee|touch)\b",  # shell inside bash -c
+))
+def _split_outside_quotes(text: str, pipes: bool) -> list[str]:
+    """Split at ; && || newline (and | when `pipes`) OUTSIDE quotes, so the
+    code inside `python3 -c "import os; os.replace(..)"` stays one piece.
+    Unbalanced quotes: the rest of the text stays in the last piece."""
+    out, cur, quote, i = [], [], None, 0
+    while i < len(text):
+        c = text[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < len(text):
+                cur.append(text[i + 1])
+                i += 1
+            elif c == quote:
+                quote = None
+        elif c in ("'", '"'):
+            quote = c
+            cur.append(c)
+        elif text.startswith(("&&", "||"), i):
+            out.append("".join(cur))
+            cur = []
+            i += 1
+        elif c in ";\n" or (pipes and c == "|"):
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    return [p for p in out if p.strip()]
+
+
+def _segment_runs_interpreter(segment: str) -> bool:
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        words = segment.split()
+    words = _strip_prefix_words(words)
+    for w in words[:_INTERPRETER_LOOKAHEAD]:
+        head = w.rsplit("/", 1)[-1]
+        if head in _INTERPRETERS or _INTERPRETER_VERSIONED_RE.match(head):
+            return True
+    return False
+
+
+def _interpreter_scope(command: str) -> str | None:
+    """The text an interpreter will read: the whole command when a heredoc is
+    fed to something other than cat/tee (its body is code), otherwise every
+    statement (split at ; && || newline, pipes kept together so `echo .. |
+    python3` stays one unit) that runs an interpreter. None = no interpreter."""
+    if "<<" in command:
+        stripped = _strip_inert_heredocs(command)
+        if stripped is None:
+            return command if any(_segment_runs_interpreter(s)
+                                  for s in re.split(r"&&|\|\||[;|\n]", command)) else None
+        command = stripped
+    scoped = [st for st in _split_outside_quotes(command, pipes=False)
+              if any(_segment_runs_interpreter(seg) for seg in _split_outside_quotes(st, pipes=True))]
+    return "\n".join(scoped) if scoped else None
+
+
+def _open_targets_protected(text: str, protected: frozenset[Path]) -> bool | None:
+    """For python open(<target>, write-mode) calls: True if any target is (or a
+    variable assigned in the text names) a protected file; False if every target
+    is a literal or simply-assigned non-protected path; None if any target can't
+    be resolved (caller then fails closed on the protected names in the text)."""
+    any_protected = False
+    for m in _OPEN_WRITE_RE.finditer(text):
+        arg = m.group(1).strip()
+        lit = re.fullmatch(r"[rbf]?(['\"])(.+?)\1", arg)
+        if lit:
+            values = [lit.group(2)]
+        elif re.fullmatch(r"[A-Za-z_]\w*", arg):
+            values = [v for _q, v in re.findall(
+                rf"(?<![\w.]){re.escape(arg)}\s*=\s*[rbf]?(['\"])(.+?)\1", text)]
+            if not values:
+                return None
+        else:
+            return None
+        if any(_protected_tokens(v, protected) for v in values):
+            any_protected = True
+    return any_protected
+
+
+def _protected_tokens(text: str, protected: frozenset[Path]) -> list[tuple[str, Path]]:
+    """(token, protected path) for every word of `text` that names a protected
+    file: a bare basename counts (cwd unknown -> fail closed); a path with a
+    directory part counts only when it resolves to, or ends with, a protected
+    path -- so /tmp/settings.json or test_flow_trace_hook.py do not."""
+    by_name: dict[str, list[Path]] = {}
+    for p in protected:
+        by_name.setdefault(p.name, []).append(p)
+    out = []
+    for tok in _PATH_TOKEN_RE.findall(text):
+        tok = tok.rstrip(".")
+        name = tok.rsplit("/", 1)[-1]
+        if name not in by_name:
+            continue
+        if "/" not in tok:
+            out.append((tok, by_name[name][0]))
+            continue
+        resolved = _resolve_maybe_relative(os.path.expanduser(tok))
+        for p in by_name[name]:
+            rel = p.relative_to(_REPO_ROOT).as_posix() if _is_within(p, _REPO_ROOT) else p.as_posix()
+            if resolved == p or tok == rel or tok.endswith("/" + rel):
+                out.append((tok, p))
+                break
+    return out
+
+
+def _interpreter_protected_write(command: str) -> Path | None:
+    text = _interpreter_scope(command)
+    if text is None:
+        return None
+    protected = _protected_paths()
+    hits = _protected_tokens(text, protected)
+    if not hits:
+        return None
+    if any(sign.search(text) for sign in _INTERPRETER_WRITE_SIGNS):
+        return hits[0][1]
+    # open(..., 'w') writes: allowed only when every target is provably NOT a
+    # protected file (e.g. rewriting a test that quotes a hook path)
+    if _OPEN_WRITE_RE.search(text) and _open_targets_protected(text, protected) is not False:
+        return hits[0][1]
+    for tok, path in hits:  # a shell redirect straight into the protected file
+        if re.search(r">{1,2}\s*['\"]?" + re.escape(tok) + r"(?![A-Za-z0-9_./~+-])", text):
+            return path
+    return None
+
+
 def _writes_protected_path(command: str) -> Path | None:
     """S6 blanket, unconditional Bash-write detector -- same 'cheap word/
     arg scan, not a full shell parser' honesty as _reads_env_file()/
@@ -1711,10 +1888,13 @@ def _writes_protected_path(command: str) -> Path | None:
     protected file's own literal text). Returns the matched protected
     path, or None.
 
+    Interpreter writes (`python3 -c "open('scope_gate_hook.py','w')..."`,
+    `node -e`, `bash -c`, a python heredoc) are caught by
+    _interpreter_protected_write() since 2026-12-18, as long as the protected
+    file's name appears in the text with a write sign; a name built from
+    pieces or a script file run later is still NOT caught.
     ACKNOWLEDGED, NOT FIXED (same class of gap as the .env-block's own
-    documented limit): a write obscured inside an interpreter one-liner
-    (`python3 -c "open('scope_gate_hook.py','w').write(...)"`) or inside a
-    `git apply`/`patch` diff's own content (the target path lives in the
+    documented limit): a write inside a `git apply`/`patch` diff's own content (the target path lives in the
     patch body, not as a command-line arg) is NOT caught -- closing either
     would mean actually parsing arbitrary Python/shell/diff syntax, not a
     cheap word scan. A "zip-slip" archive member (its own name containing
@@ -1735,12 +1915,16 @@ def _writes_protected_path(command: str) -> Path | None:
     S6 entry for the full writeup and the two mitigation options weighed
     and explicitly deferred. Do not claim this covers any of these cases;
     see tests/test_hook_tamper_resistance.py's own explicit regression
-    tests asserting the python3 one-liner, zip-slip, bare-git-checkout,
-    and git-reset-hard cases all do NOT get caught."""
+    tests asserting the zip-slip, bare-git-checkout, and git-reset-hard
+    cases do NOT get caught (and tests/test_hook_interpreter_write.py for
+    the interpreter cases that now are)."""
     protected = _protected_paths()
     grant_hit = _grant_name_write(command)
     if grant_hit is not None:
         return grant_hit
+    interp_hit = _interpreter_protected_write(command)
+    if interp_hit is not None:
+        return interp_hit
     # The copy-into-an-engagement check also runs on pieces split ONLY at real
     # command separators: _CHAIN_SPLIT_RE also cuts at `$(`, which would detach
     # `cp -r $(...) data/engagements/x` from its destination.

@@ -13,8 +13,9 @@ Design guarantees (see docs/superpowers/specs/2026-11-17-knowledge-map-layer-des
 - No network, no scope/budget interaction -- pure local state.
 
 Node shape:
-  {id, kind, label, signature, parent_id, state, precedent, findings, meta}
-state in {discovered, precedent-bound, testing, tested}.
+  {id, kind, label, signature, parent_id, state, precedent, findings, meta, na, tested}
+state in {discovered, precedent-bound, testing, tested}. na / tested map a
+vuln_class (coverage cell) to its recorded reason (#159 / #247).
 """
 
 from __future__ import annotations
@@ -95,7 +96,7 @@ def add_node(kind: str, label: str, signature: str, parent_id: int | None = None
         data["nodes"].append({
             "id": nid, "kind": kind, "label": label, "signature": signature,
             "parent_id": parent_id, "state": "discovered",
-            "precedent": None, "findings": [], "meta": meta or {}, "na": {},
+            "precedent": None, "findings": [], "meta": meta or {}, "na": {}, "tested": {},
         })
         _save_map(data, path)
         return nid
@@ -150,6 +151,31 @@ def mark_na(node_id: int, vuln_class: str, reason: str, path: str | None = None)
 
     def _m(n):
         n.setdefault("na", {})[vuln_class] = reason.strip()
+    return _update(node_id, path, _m)
+
+
+def mark_tested(node_id: int, vuln_class: str, how: str, path: str | None = None) -> bool:
+    """Record that one (node, vuln_class) coverage cell WAS tested and nothing
+    was found (#247 ledger). `how` is mandatory: what was run and what came
+    back (e.g. "replay_authz_matrix: read-only -> PROTECTED 403"). An empty
+    `how` raises ValueError, same rule as mark_na. 'tested' means "tried with
+    this evidence", never "secure". Returns False for an unknown node."""
+    if not vuln_class or not vuln_class.strip():
+        raise ValueError("mark_tested requires a vuln_class")
+    if not how or not how.strip():
+        raise ValueError("mark_tested requires a non-empty how (what was run, what came back)")
+
+    def _m(n):
+        n.setdefault("tested", {})[vuln_class.strip()] = how.strip()[:500]
+    return _update(node_id, path, _m)
+
+
+def clear_tested(node_id: int, vuln_class: str, path: str | None = None) -> bool:
+    """Re-open one ledger cell (#247): drop its mark_tested entry, e.g. when a
+    later run of the same test came back LEAKED. Returns False for an unknown
+    node; a cell that was not marked is left as it is."""
+    def _m(n):
+        n.setdefault("tested", {}).pop(vuln_class.strip(), None)
     return _update(node_id, path, _m)
 
 

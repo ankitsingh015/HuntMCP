@@ -70,6 +70,12 @@ flags anything abandoned for 30+ minutes).
    to probe live hosts -- returns a `job_id`; poll `check_scan(job_id)` for
    the results. Default ports 80,443; add 8080,8443,3000 for `--deep`.
 3. Record live hosts, status codes, titles, tech stack, web server headers.
+   Ledger (#247, hunt-runbook step 2): every live host is
+   `mcp__surface-map-mcp` `add_node("host", ...)`, every technology/version
+   `add_node("tech", ...)` (its `known-cve` cell gets `mark_tested` after the
+   CVE/KEV check), and every API or product service (e.g. one REST API family
+   behind `api.example.com/<service>/`) `add_node("service", ...)` -- service
+   nodes carry the role x verb authz cells exploit-agent fills.
    As soon as a tech stack/CMS/framework shows up in this output, call
    `Skill` `cms-and-framework-specific` and `Skill` `information-
    disclosure` — right here, not deferred to scan-agent. Recon is where
