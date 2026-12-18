@@ -107,11 +107,13 @@ def test_orchestrator_is_tightly_scoped():
     """huntbrain (default primary orchestrator, the long-lived context) must be
     small; everything else is delegated to specialists. surface-map-mcp (#247)
     is offline local state only -- huntbrain reads the coverage ledger() to
-    decide "done", it sends no target traffic."""
+    decide "done", it sends no target traffic. thinking-mcp (C1/C2) is the same:
+    offline local state (provenance graph + assumptions), no network."""
     servers = _agent_mcp_servers(_frontmatter(os.path.join(AGENTS_DIR, "huntbrain.md")))
     assert servers == {
         "memory-mcp", "writeup-mcp", "lessons-mcp", "hackerone-mcp",
         "case-mcp", "target-discovery-mcp", "watch-mcp", "surface-map-mcp",
+        "thinking-mcp",
     }, f"unexpected orchestrator MCP scope: {sorted(servers)}"
 
 
