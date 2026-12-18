@@ -1,11 +1,15 @@
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
+import time
+from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import job_runtime  # noqa: E402
+import openapi_build  # noqa: E402
 import scope_check
 import scope_guard  # noqa: E402
 from engagement_paths import resolve_dir  # noqa: E402
@@ -50,6 +54,21 @@ _ALLOWED_CHECKS = frozenset({
 # attacker-steered call disables.
 _ALLOWED_RATE_LIMITS = frozenset({"auto", "10/s", "60/m"})
 _MAX_EXAMPLES_CEILING = 1000
+# B4: whenever the run uses a locally built spec (spec_file) or a logged-in
+# identity (session_file), only read-only operations are exercised. Random
+# bodies/ids against POST/PUT/PATCH/DELETE could change objects that are not
+# ours, with no read-back/restore -- state changes stay with browser-mcp's
+# mutation runner (grant + own objects + restore). Not a caller knob.
+# BOTH flags are required (review finding, verified in schemathesis 4.30.1
+# source): the coverage phase's "Unspecified HTTP method" probes
+# (coverage/_operation.py _unexpected_methods: put/post/delete/patch/...) skip a
+# method only when an EXCLUDE filter matches -- include filters are ignored there.
+_READ_ONLY_FILTER = ("--include-method-regex", "^(GET|HEAD)$",
+                     "--exclude-method-regex", "(?i)^(?!(GET|HEAD)$)")
+_SESSION_FILE_MAX = 5 * 1024 * 1024
+# Cookie values shorter than this are not redacted from output (a 1-char
+# value like "1" would blank every digit; such a value is no secret anyway).
+_REDACT_MIN_LEN = 6
 _TIMEOUT_CEILING = 1800
 
 
@@ -122,11 +141,91 @@ def _validate_run_params(phases: str, checks: str, max_examples: int,
     return None
 
 
+def _spec_file_or_error(spec_file: str) -> tuple[str | None, str | None]:
+    """B4: a spec_file must be a regular *.openapi.json file whose REAL path is
+    inside the engagement's api-spec/ dir (browser-mcp build_openapi output) --
+    never an arbitrary host file mounted into the sandbox."""
+    root = os.path.realpath(openapi_build.api_spec_dir())
+    real = os.path.realpath(spec_file)
+    if not real.startswith(root + os.sep) or not real.endswith(openapi_build.SPEC_SUFFIX):
+        return None, (f"Error: spec_file must be a *{openapi_build.SPEC_SUFFIX} file in the engagement's "
+                      f"api-spec/ directory ({root}) -- build one with browser-mcp build_openapi(walk_id).")
+    if not os.path.isfile(real):
+        return None, f"Error: spec_file {spec_file!r} does not exist."
+    return real, None
+
+
+def _cookie_header_or_error(session_file: str, target: str) -> tuple[str | None, int, str | None]:
+    """Cookie header for `target`'s host from a Playwright storage-state file.
+    Only cookies whose domain matches the target host, not expired, and not
+    `secure` over plain http. Values with control characters are skipped (no
+    header injection). Returns (header, count, error); the header is only ever
+    written to a 0640 config file (never world-readable), never to argv or tool output."""
+    try:
+        if os.path.getsize(session_file) > _SESSION_FILE_MAX:
+            return None, 0, "Error: session_file is too large to be a storage-state file."
+        with open(session_file) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as e:
+        return None, 0, f"Error: session_file unreadable ({e.__class__.__name__})."
+    cookies = data.get("cookies") if isinstance(data, dict) else None
+    if not isinstance(cookies, list):
+        return None, 0, "Error: session_file is not a storage-state file (no cookies list)."
+    parts = urlsplit(target)
+    host = (parts.hostname or "").lower()
+    now = time.time()
+    pairs = []
+    for c in cookies:
+        if not isinstance(c, dict):
+            continue
+        name, value = c.get("name"), c.get("value")
+        raw_dom = str(c.get("domain") or "").lower()
+        dom = raw_dom.lstrip(".")
+        if not isinstance(name, str) or not isinstance(value, str) or not name or not dom:
+            continue
+        # Playwright storage state: a leading dot = domain cookie (sent to
+        # subdomains too); no dot = host-only (exact host only), as a browser does.
+        if not (host == dom or (raw_dom.startswith(".") and host.endswith("." + dom))):
+            continue
+        exp = c.get("expires")
+        if isinstance(exp, (int, float)) and not isinstance(exp, bool) and 0 < exp < now:
+            continue
+        if c.get("secure") and parts.scheme != "https":
+            continue
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch in ";=" for ch in name) or \
+                any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch == ";" for ch in value):
+            continue
+        pairs.append(f"{name}={value}")
+    if not pairs:
+        return None, 0, (f"Error: session_file has no usable cookie for {host!r} -- refusing to run "
+                         "unauthenticated by surprise (omit session_file for an anonymous run).")
+    return "; ".join(pairs), len(pairs), None
+
+
+def _toml_basic_string(v: str) -> str:
+    v = v.replace("${", "$${")    # schemathesis config: `${NAME}` is an env placeholder, `$${` a literal
+    return '"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _write_auth_config(scratch_dir: str, cookie: str) -> str:
+    """0640, never world-readable. Group read is REQUIRED: the sandbox runs
+    with --userns=keep-id and reads mounts through the invoking user's GROUP
+    (sandbox_runner._ensure_group_accessible) -- found live, a 0600 file here
+    made schemathesis exit 2 with "Permission denied". Same exposure as the
+    scratch dir it lives in (group rwx), deleted by check_scan."""
+    path = os.path.join(scratch_dir, "auth.toml")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o640)
+    os.fchmod(fd, 0o640)   # umask-independent
+    with os.fdopen(fd, "w") as fh:
+        fh.write("[headers]\nCookie = " + _toml_basic_string(cookie) + "\n")
+    return path
+
+
 @app.tool()
-def run_schema_test(url: str, target: str, phases: str = "examples",
+def run_schema_test(url: str = "", target: str = "", phases: str = "examples",
                      checks: str = "not_a_server_error,status_code_conformance,response_schema_conformance",
                      max_examples: int = 100, rate_limit: str = "60/m",
-                     timeout: int = 300) -> str:
+                     timeout: int = 300, spec_file: str = "", session_file: str = "") -> str:
     """Start a schemathesis run against an OpenAPI spec in the background,
     returning immediately with a job_id. `url` is where to fetch the
     OpenAPI spec from. `target` is the REAL base URL every generated
@@ -141,27 +240,72 @@ def run_schema_test(url: str, target: str, phases: str = "examples",
     see `_validate_run_params`. Defaults are the combination already
     verified live against a real planted bug (see
     tests/fixtures/schema_target/). Poll check_scan(job_id) for the
-    result."""
+    result.
+
+    B4: instead of `url`, pass `spec_file` -- a spec browser-mcp
+    build_openapi(walk_id) wrote to the engagement's api-spec/ dir (nothing
+    else is accepted). `session_file` (the walk's Playwright storage state)
+    sends that identity's cookies for `target`'s host; the values go only to a
+    0640 config in the run's scratch dir, never to argv or this output.
+    With spec_file or session_file, ONLY GET/HEAD operations are exercised."""
     url = url.strip() if isinstance(url, str) else url
     target = target.strip() if isinstance(target, str) else target
+    spec_file = spec_file.strip() if isinstance(spec_file, str) else ""
+    session_file = session_file.strip() if isinstance(session_file, str) else ""
+
+    if bool(url) == bool(spec_file):
+        return "Error: pass exactly one of `url` (spec over HTTP) or `spec_file` (built by build_openapi)."
 
     param_err = _validate_run_params(phases, checks, max_examples, rate_limit, timeout)
     if param_err:
         return param_err
 
+    spec_real = None
+    if spec_file:
+        spec_real, err = _spec_file_or_error(spec_file)
+        if err:
+            return err
+
     engagement = _resolve_engagement()
-    for label, value in (("url", url), ("target", target)):
+    checked = (("target", target),) if spec_real else (("url", url), ("target", target))
+    for label, value in checked:
         err = _scope_or_error(label, value, engagement)
         if err:
             return err
 
-    extra_hosts, pin_err = scope_guard.pin_hosts_or_error(url, target)
+    cookie, n_cookies = None, 0
+    if session_file:
+        cookie, n_cookies, err = _cookie_header_or_error(session_file, target)
+        if err:
+            return err
+
+    extra_hosts, pin_err = scope_guard.pin_hosts_or_error(*((target,) if spec_real else (url, target)))
     if pin_err:
         return f"BLOCKED by scope gate: {pin_err}"
 
     scratch_dir = tempfile.mkdtemp(dir=_output_dir())
-    args = [
-        "run", url,
+    read_only = bool(spec_real or session_file)
+    args = []
+    spec_arg = url
+    try:
+        if cookie:
+            args += ["--config-file", _write_auth_config(scratch_dir, cookie)]
+        if spec_real:
+            # Run a copy inside the run's own scratch dir (already mounted, deleted
+            # by check_scan): the 0600 original is never mounted, so the sandbox's
+            # group-access chmod never touches it.
+            # In a subdir: _find_report_file picks the top-level *.json report.
+            spec_dir = os.path.join(scratch_dir, "spec")
+            os.mkdir(spec_dir, 0o750)
+            os.chmod(spec_dir, 0o750)
+            spec_arg = os.path.join(spec_dir, "spec" + openapi_build.SPEC_SUFFIX)
+            shutil.copyfile(spec_real, spec_arg)
+            os.chmod(spec_arg, 0o640)
+    except OSError as e:
+        shutil.rmtree(scratch_dir, ignore_errors=True)
+        return f"Error: could not prepare the run's files ({e.__class__.__name__})."
+    args += [
+        "run", spec_arg,
         "--url", target,
         "--phases", phases,
         "--checks", checks,
@@ -180,6 +324,8 @@ def run_schema_test(url: str, target: str, phases: str = "examples",
         "--report", "json",
         "--report-dir", scratch_dir,
     ]
+    if read_only:
+        args += list(_READ_ONLY_FILTER)
     try:
         result = job_runtime.start_job("schemathesis", args, timeout, _jobs,
                                         extra_mounts_rw=[scratch_dir],
@@ -192,8 +338,16 @@ def run_schema_test(url: str, target: str, phases: str = "examples",
         shutil.rmtree(scratch_dir, ignore_errors=True)
         return f"Error: {e}"
     job_id = result["job_id"]
-    _meta[job_id] = {"url": url, "target": target, "scratch_dir": scratch_dir}
-    return (f"Started schemathesis run (job_id=\"{job_id}\"). "
+    # In-memory only (never output): the values check_scan must redact.
+    redact = [cookie] + [p.split("=", 1)[1] for p in cookie.split("; ")] if cookie else []
+    _meta[job_id] = {"url": url or spec_real, "target": target, "scratch_dir": scratch_dir,
+                     "redact": [v for v in redact if len(v) >= _REDACT_MIN_LEN]}
+    notes = ""
+    if cookie:
+        notes += f"Auth: {n_cookies} cookie(s) for the target host from session_file (values not shown). "
+    if read_only:
+        notes += "Read-only: only GET/HEAD operations are exercised. "
+    return (f"{notes}Started schemathesis run (job_id=\"{job_id}\"). "
             f"Poll check_scan(\"{job_id}\") until it reports status=done "
             f"(allow up to {timeout}s).")
 
@@ -208,6 +362,20 @@ def _find_report_file(report_dir: str) -> str | None:
     if not candidates:
         return None
     return os.path.join(report_dir, max(candidates))
+
+
+def _redact(text: str, values: list[str]) -> str:
+    """B4: schemathesis prints `curl` reproduction commands WITH request
+    headers -- with session_file that is the identity's Cookie. Every cookie
+    value (and the whole header) is replaced before any output leaves.
+    Whitespace-tolerant: schemathesis renders via Rich at 80 columns and wraps
+    long lines, splitting a value with a newline + indentation (review finding)."""
+    text = text if isinstance(text, str) else str(text)
+    for v in sorted(values, key=len, reverse=True):
+        if v:
+            pattern = r"\s*".join(re.escape(ch) for ch in v if not ch.isspace())
+            text = re.sub(pattern, "<redacted>", text)
+    return text
 
 
 def _format_report(report: dict, stdout: str, stderr: str) -> str:
@@ -260,19 +428,22 @@ def check_scan(job_id: str) -> str:
 
     meta = _meta.pop(job_id, None)
     scratch_dir = meta["scratch_dir"] if meta else None
+    secret_values = (meta or {}).get("redact") or []
     if result["status"] == "timeout":
         if scratch_dir:
             shutil.rmtree(scratch_dir, ignore_errors=True)
-        return result["error"]
+        return _redact(result["error"], secret_values)
     if meta is None:
         return "schemathesis finished, but this job's metadata was already collected."
 
     try:
         report_file = _find_report_file(scratch_dir)
         if report_file is None:
+            tail = _redact((result["stdout"] + result["stderr"]).strip(), secret_values)
             return (f"{job_runtime.block_prefix(result)}Error: schemathesis finished "
                      f"(exit code {result['returncode']}) but no JSON report file was "
-                     f"found in {scratch_dir!r} -- cannot determine falsifiers.")
+                     f"found in {scratch_dir!r} -- cannot determine falsifiers."
+                     + ("\n" + _quarantine(tail[-2000:], source_label="schemathesis output") if tail else ""))
         try:
             with open(report_file) as f:
                 report = json.load(f)
@@ -281,8 +452,14 @@ def check_scan(job_id: str) -> str:
                      f"but its report file was unreadable/malformed "
                      f"({e.__class__.__name__}: {e}).")
 
-        formatted = _format_report(report, result["stdout"], result["stderr"])
-        return f"{job_runtime.block_prefix(result)}{formatted}"
+        if secret_values:
+            # Authenticated run: the falsifiers come from the JSON report; the raw
+            # console output (curl repros WITH the Cookie header) is not returned.
+            formatted = _format_report(report, "", "") + (
+                "\n(raw schemathesis output omitted: authenticated run)")
+        else:
+            formatted = _format_report(report, result["stdout"], result["stderr"])
+        return f"{job_runtime.block_prefix(result)}{_redact(formatted, secret_values)}"
     finally:
         if scratch_dir:
             shutil.rmtree(scratch_dir, ignore_errors=True)
