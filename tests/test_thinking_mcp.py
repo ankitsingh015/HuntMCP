@@ -18,6 +18,7 @@ def _env(tmp_path, monkeypatch):
     monkeypatch.setenv("HUNTMCP_PROVENANCE_PATH", str(tmp_path / "prov.json"))
     monkeypatch.setenv("HUNTMCP_ASSUMPTIONS_PATH", str(tmp_path / "assume.json"))
     monkeypatch.setenv("HUNTMCP_THINKING_PATTERNS", str(tmp_path / "patterns.jsonl"))
+    monkeypatch.setenv("HUNTMCP_LINKING_PATH", str(tmp_path / "linking.json"))
     return walk
 
 
@@ -65,6 +66,33 @@ def test_agent_edits_replan_and_errors_are_text(tmp_path, monkeypatch):
     assert "n/a" in srv.mark_assumption_na(aid.split()[1], "no invites in this app")
     st = srv.thinking_status()
     assert "OPEN" in st                       # the payout pair is still untested
+
+
+def test_sso_walk_seeds_linking_assumptions_c3(tmp_path, monkeypatch):
+    walk = _env(tmp_path, monkeypatch)
+    inv = _inv("w1", None, [("http://127.0.0.1:9/signup", [("email", "email"), ("password", "password")])])
+    inv["sso"] = {"endpoints": [{"role": "authorize", "method": "GET", "in_scope": True,
+                                 "url": "http://127.0.0.1:8/idp/authorize?client_id=c&state=SECRET",
+                                 "page": "http://127.0.0.1:9/"}]}
+    (walk / "w1.json").write_text(json.dumps(inv))
+    out = srv.seed_provenance()
+    assert "assumptions +2" in out                    # idp-claim-trust + pre-account-takeover
+    nxt = srv.next_assumptions(limit=0)
+    assert "[linking/pre-account-takeover]" in nxt and "[linking/idp-claim-trust]" in nxt
+    assert "SECRET" not in nxt
+    g = srv.provenance_graph()
+    assert "identity linking (C3)" in g and "SSO http://127.0.0.1:8/idp/authorize" in g
+    assert "sign-up writer" in g
+
+
+def test_add_sso_entry_tool_replans_and_validates(tmp_path, monkeypatch):
+    _env(tmp_path, monkeypatch)
+    assert srv.add_sso_entry("not-a-url").startswith("error:")
+    out = srv.add_sso_entry("https://accounts.idp.test/o/oauth2/auth?client_id=x", "http://127.0.0.1:9/login")
+    assert out.startswith("SSO entry S1") and "assumptions +1" in out      # idp-claim-trust needs nothing else
+    g = srv.provenance_graph()
+    assert "SSO https://accounts.idp.test/o/oauth2/auth" in g and "(agent)" in g
+    assert "missing" in g                              # tells the agent which facets were not seen
 
 
 def test_thinking_status_empty_is_not_done(tmp_path, monkeypatch):
