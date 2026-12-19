@@ -18,7 +18,7 @@ The ledger is surface-map-mcp: every discovered thing is a node, every
 |---|---|
 | NOT REACHED (open) | default |
 | tested | `mark_tested(node_id, class, how)` -- `how` = what you ran + what came back |
-| FINDING | `attach_finding(node_id, finding_id)` with an evidence-backed case-mcp finding |
+| FINDING | `attach_finding(node_id, finding_id)` with an evidence-backed case-mcp finding; for an `authz:<role>:<verb>` cell add `vuln_class="authz:<role>:<verb>"` (the exact cell key), or the cell stays NOT REACHED |
 | n/a | `mark_na(node_id, class, reason)` -- only when the class cannot apply |
 
 - "Secure", "done", "nothing skipped" may only be said about cells that
@@ -79,10 +79,13 @@ after recon means this step was skipped.
 roles read-only / zero-permission / other-tenant x verbs read / write /
 delete, plus `authz:revoked:read`.
 - Read cells: `mcp__idor-mcp__replay_authz_matrix(..., node_id=<service>)`
-  with each identity tagged `"role": "<role>"`. PROTECTED / EXPECTED_ACCESS
-  mark the cell tested by themselves; anything else stays open for you.
+  with each identity tagged `"role": "<role>"` and `emit_finding=True`.
+  PROTECTED / EXPECTED_ACCESS mark the cell tested by themselves; LEAKED
+  records a DISCOVERED finding and marks that one cell FINDING; anything else
+  stays open for you.
 - Write / delete cells: `replay_authz_two_step` (state-changing step needs
-  the human confirm) or the UI-walk mutation run, then `mark_tested`.
+  the human confirm) or the UI-walk mutation run, then `mark_tested`, or on a
+  leak `attach_finding(node_id, finding_id, vuln_class="authz:<role>:<verb>")`.
 - Revoke-then-retry: remove the member (or revoke the token / share), re-run
   the same matrix with that identity tagged `"role": "revoked"`.
 

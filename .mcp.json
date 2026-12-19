@@ -102,7 +102,8 @@
     },
     "idor-mcp": {
       "command": "${CLAUDE_PROJECT_DIR:-.}/scripts/venv-python.sh",
-      "args": ["${CLAUDE_PROJECT_DIR:-.}/mcp-servers/idor-mcp/server.py"]
+      "args": ["${CLAUDE_PROJECT_DIR:-.}/mcp-servers/idor-mcp/server.py"],
+      "env": {"HUNTMCP_VALAUTHZ": "1"}
     },
     "azure-postexploit-mcp": {
       "command": "${CLAUDE_PROJECT_DIR:-.}/scripts/venv-python.sh",

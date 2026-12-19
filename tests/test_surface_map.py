@@ -101,3 +101,35 @@ def test_clear_tested_reopens_a_cell(tmp_path):
     assert surface_map.get_node(nid, path=p)["tested"] == {}
     assert surface_map.clear_tested(nid, "xss", path=p) is True  # idempotent on a known node
     assert surface_map.clear_tested(999, "xss", path=p) is False
+
+
+def test_attach_finding_to_one_exact_cell(tmp_path):
+    # BROKEN-1: a finding can be linked to one exact ledger cell (e.g. authz:other-tenant:read)
+    p = str(tmp_path / "m.json")
+    nid = surface_map.add_node("service", "Orders API", "svc:orders", path=p)
+    assert surface_map.attach_finding(nid, 7, vuln_class=" authz:other-tenant:read ", path=p) is True
+    assert surface_map.attach_finding(nid, 7, vuln_class="authz:other-tenant:read", path=p) is True
+    node = surface_map.get_node(nid, path=p)
+    assert node["findings"] == [7]
+    assert node["cell_findings"] == {"authz:other-tenant:read": [7]}
+    assert surface_map.attach_finding(nid, 8, path=p) is True  # plain attach: no cell link
+    assert surface_map.get_node(nid, path=p)["cell_findings"] == {"authz:other-tenant:read": [7]}
+    assert surface_map.attach_finding(999, 7, vuln_class="authz:other-tenant:read", path=p) is False
+
+
+def test_attach_finding_rejects_a_cell_the_node_does_not_have(tmp_path):
+    # review fix: a typo or wrong class must fail loudly, never be stored as a dead / wrong link
+    import pytest
+    p = str(tmp_path / "m.json")
+    svc = surface_map.add_node("service", "Orders API", "svc:orders", path=p)
+    ep = surface_map.add_node("endpoint", "/api/x", "ep:x", path=p)
+    for bad in ("authz:other_tenant:read", "authz:owner:read", "authz:other-tenant:read:x"):
+        with pytest.raises(ValueError):
+            surface_map.attach_finding(svc, 7, vuln_class=bad, path=p)
+    with pytest.raises(ValueError):  # exact links are only for authz cells; xss uses class matching
+        surface_map.attach_finding(ep, 7, vuln_class="xss", path=p)
+    assert surface_map.get_node(svc, path=p)["findings"] == []
+    assert surface_map.get_node(ep, path=p)["findings"] == []
+    # case / surrounding space is normalized to the canonical cell key
+    assert surface_map.attach_finding(svc, 7, vuln_class=" AUTHZ:Other-Tenant:Read ", path=p) is True
+    assert surface_map.get_node(svc, path=p)["cell_findings"] == {"authz:other-tenant:read": [7]}

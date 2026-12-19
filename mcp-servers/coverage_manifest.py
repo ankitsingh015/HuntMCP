@@ -76,7 +76,9 @@ def authz_battery() -> set[str]:
 _ALIASES: dict[str, set[str]] = {
     "xss": {"xss", "cross-site-scripting", "reflected-xss", "stored-xss", "dom-xss", "xss-js-confirmation"},
     "sqli": {"sqli", "sql-injection", "sqlinjection"},
-    "idor": {"idor", "idor-bola", "bola", "insecure-direct-object-reference"},
+    # idor-multistep = idor-mcp's replay_authz_* finding class (authz_diff.emit_finding). It only
+    # matches the plain `idor` cell; authz:<role>:<verb> cells are closed by an exact cell link.
+    "idor": {"idor", "idor-bola", "bola", "insecure-direct-object-reference", "idor-multistep"},
     "access-control": {"access-control", "broken-access-control", "authz", "authorization", "privilege-escalation", "privesc"},
     "ssrf": {"ssrf", "server-side-request-forgery", "blind-ssrf-oob"},
     "open-redirect": {"open-redirect", "openredirect"},
@@ -200,10 +202,13 @@ def compute_manifest(db_path: str | None = None, map_path: str | None = None) ->
     verdict. Offline, read-only.
 
     A cell (node, class) is, in this order of precedence:
-      - covered iff some evidence-backed finding F matches the class AND is
-                linked to the node -- either F.id is in node['findings']
-                (an explicit attach_finding link, the robust join) OR F's
-                normalized endpoint equals the node's (the fallback join);
+      - covered iff some evidence-backed finding F is linked to this exact
+                cell (node['cell_findings'][class], from
+                attach_finding(..., vuln_class=<cell>)), OR F matches the
+                class AND is linked to the node -- either F.id is in
+                node['findings'] (an explicit attach_finding link, the robust
+                join) OR F's normalized endpoint equals the node's (the
+                fallback join);
       - na      iff the node records an N/A for a matching class WITH a
                 non-empty reason;
       - tested  iff the node records a mark_tested entry (#247) for a
@@ -222,13 +227,16 @@ def compute_manifest(db_path: str | None = None, map_path: str | None = None) ->
     for node in nodes_in:
         nep = _node_endpoint(node)
         fids = set(node.get("findings") or [])
+        cell_fids = node.get("cell_findings") or {}
         na = node.get("na") or {}
         tested = node.get("tested") or {}
         cells = []
         for cls in sorted(required_classes(node)):
+            linked = set(cell_fids.get(cls) or [])
             covered = any(
-                _class_matches(f["vuln_class"], cls)
-                and (f["id"] in fids or (nep and _normalize_endpoint(f["endpoint"]) == nep))
+                f["id"] in linked
+                or (_class_matches(f["vuln_class"], cls)
+                    and (f["id"] in fids or (nep and _normalize_endpoint(f["endpoint"]) == nep)))
                 for f in ebf
             )
             reason = None if covered else _recorded_reason(na, cls)

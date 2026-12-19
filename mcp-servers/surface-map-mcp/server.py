@@ -64,12 +64,21 @@ def set_state(node_id: int, state: str) -> str:
 
 
 @app.tool()
-def attach_finding(node_id: int, finding_id: int) -> str:
-    """Link a case-mcp finding id to the surface node it was found on."""
-    ok = surface_map.attach_finding(node_id, finding_id)
+def attach_finding(node_id: int, finding_id: int, vuln_class: str = "") -> str:
+    """Link a case-mcp finding id to the surface node it was found on. For a ledger
+    cell whose name is not a vuln class -- every authz:<role>:<verb> cell on a
+    service node -- pass vuln_class=<that cell key> (e.g. "authz:read-only:write"):
+    the finding then marks exactly that cell FINDING (with >= 1 evidence row) and no
+    other role/verb cell."""
+    try:
+        ok = surface_map.attach_finding(node_id, finding_id, vuln_class=vuln_class)
+    except ValueError as e:
+        return f"Error: {e}"
     if not ok:
         return f"No node #{node_id}."
-    return f"Attached finding {finding_id} to node #{node_id}."
+    cell = vuln_class.strip().lower()
+    return (f"Attached finding {finding_id} to node #{node_id}"
+            + (f", cell {cell}." if cell else "."))
 
 
 _PLAN_FEATURE = None  # cached plan_feature callable (loading it is expensive)
