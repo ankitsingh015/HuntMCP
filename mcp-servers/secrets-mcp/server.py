@@ -130,33 +130,145 @@ def scan_directory(path: str, redact: bool = True) -> str:
     return "\n".join(lines)
 
 
+# jsluice gets file paths on argv; batch them so a huge downloads
+# directory can't blow past the OS argv limit.
+_JSLUICE_BATCH = 200
+# .map is JSON, not JS: the regex scans it (sourcesContent), jsluice doesn't.
+_JSLUICE_EXTENSIONS = {".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx"}
+
+
+def _run_jsluice(root: str, files: list[str]) -> tuple[list[dict], str | None]:
+    """Run `jsluice urls` (sandboxed via run_tool, `root` mounted read-only
+    at the same path, so the filenames it reports are host paths). Returns
+    (rows, error). error is a short reason when jsluice could not run --
+    the caller must surface it, never treat it as "no endpoints"."""
+    rows: list[dict] = []
+    for i in range(0, len(files), _JSLUICE_BATCH):
+        batch = files[i:i + _JSLUICE_BATCH]
+        try:
+            result = run_tool(
+                "jsluice", ["urls", *batch], retry_on_rate_limit=False,
+                timeout=180, extra_mounts=[root],
+            )
+        except FileNotFoundError:
+            return rows, "jsluice binary not found (rebuild the sandbox image: mcp-servers/sandbox/Dockerfile)"
+        except Exception as e:  # noqa: BLE001 -- podman missing, unknown sandbox tool, timeout: surfaced as a WARNING
+            return rows, f"{type(e).__name__}: {str(e)[:300]}"
+        if result.returncode != 0:
+            return rows, f"jsluice exit {result.returncode}: {(result.stderr or '').strip()[:300]}"
+        rows.extend(js_endpoints.parse_jsluice_output(result.stdout))
+    return rows, None
+
+
+def _active_scope_check():
+    """scope_guard.is_in_scope bound to the active engagement, or None when
+    there is no engagement file (absolute URLs are then listed as scope
+    unknown). Pure host-pattern matching -- no DNS, no network."""
+    try:
+        import scope_guard
+        engagement = scope_guard.load_engagement()
+    except Exception:  # noqa: BLE001 -- no/invalid engagement file: absolute URLs shown as scope unknown
+        return None
+    return lambda url: scope_guard.is_in_scope(url, engagement)
+
+
 @app.tool()
 def extract_endpoints(path: str, max_results: int = 500) -> str:
     """Scan a local directory (e.g. recon-agent's own downloaded-JS
     directory, data/engagements/<slug>/downloads/) for API-route
-    candidates -- every "/api/...", "/v1/...", "/graphql", etc.-shaped
-    string literal found across all .js/.ts/.jsx/.tsx files, deduped,
-    with route-parameter names extracted (":id"/"{id}"/"[id]" style) and
-    the source file(s) each one was found in. Regex-based candidate
-    extraction, not verified ground truth -- treat results the same way
-    subfinder/httpx/katana's own output is treated, as a list worth
-    checking, not a guarantee every entry is a real, reachable endpoint.
-    Not a live-target action -- operates on files already on disk, same
-    as scan_directory()."""
+    candidates with TWO finders and merge them: jsluice (AST-based, runs
+    in the sandbox; reads fetch/XHR/axios call sites and also reports the
+    HTTP method and query/body parameter names) and a regex over string
+    and template literals (catches bare strings like "/graphql", "/admin",
+    `${base}/api/x`, absolute https:// / wss:// / //host URLs, "api/v1/me").
+    Each line is tagged [jsluice], [regex] or [jsluice+regex]. Absolute URLs
+    are grouped against the active engagement's scope: in scope,
+    third-party (listed only -- never test them from this list), or scope
+    unknown. Spec/doc links (w3.org, reactjs.org, ...) are counted, not
+    listed. If jsluice can't run, the output starts with a WARNING and is
+    regex-only. Candidates, not verified ground truth -- treat them like
+    katana's output. Not a live-target action -- operates on files already
+    on disk, same as scan_directory()."""
     if not os.path.isdir(path):
         return f"Error: {path!r} is not a directory."
+    root = os.path.realpath(path)
 
-    inventory = js_endpoints.scan_directory_for_endpoints(path, max_results=max_results)
-    if not inventory:
-        return f"No API-route-shaped string literals found in {path!r}."
+    merged: dict[str, dict] = {}
+    truncated = False
 
-    lines = [f"{len(inventory)} candidate endpoint(s) found in {path!r}:"]
-    for endpoint in sorted(inventory):
-        params = js_endpoints.extract_params(endpoint)
-        sources = inventory[endpoint]
+    def _add(endpoint: str, finder: str, source: str, method: str = "", params=()):
+        nonlocal truncated
+        entry = merged.get(endpoint)
+        if entry is None:
+            if len(merged) >= max_results:
+                truncated = True
+                return
+            entry = merged[endpoint] = {"finders": set(), "sources": [], "methods": set(), "params": set()}
+        entry["finders"].add(finder)
+        if source and source not in entry["sources"]:
+            entry["sources"].append(source)
+        if method:
+            entry["methods"].add(method.upper())
+        entry["params"].update(params)
+
+    # One past the cap, so _add() can tell a real cut from an exact fit.
+    regex_inventory = js_endpoints.scan_directory_for_endpoints(root, max_results=max_results + 1)
+    for endpoint, sources in regex_inventory.items():
+        for src in sources:
+            _add(endpoint, "regex", src)
+
+    # Only files that really live under the read-only mount: a symlink
+    # pointing outside it would dangle inside the sandbox and make jsluice
+    # fail its whole batch.
+    js_files = sorted(
+        os.path.join(d, f) for d, _dirs, names in os.walk(root) for f in names
+        if os.path.splitext(f)[1].lower() in _JSLUICE_EXTENSIONS
+        and os.path.realpath(os.path.join(d, f)).startswith(root + os.sep)
+    )
+    jsluice_error = None
+    if js_files:
+        rows, jsluice_error = _run_jsluice(root, js_files)
+        for row in rows:
+            _add(row["url"], "jsluice", row["filename"], row["method"], row["params"])
+
+    warning = (
+        f"WARNING: jsluice did not run ({jsluice_error}) -- regex fallback only, "
+        "results may miss routes.\n"
+        if jsluice_error else ""
+    )
+    if not merged:
+        return f"{warning}No API-route candidates found in {path!r}."
+
+    groups = js_endpoints.group_by_scope(merged.keys(), _active_scope_check())
+
+    def _line(endpoint: str) -> str:
+        e = merged[endpoint]
+        tag = "+".join(f for f in ("jsluice", "regex") if f in e["finders"])
+        params = sorted(set(js_endpoints.extract_params(endpoint)) | e["params"])
+        methods = f" {','.join(sorted(e['methods']))}" if e["methods"] else ""
         param_note = f" (params: {', '.join(params)})" if params else ""
-        source_note = sources[0] if len(sources) == 1 else f"{sources[0]} +{len(sources) - 1} more"
-        lines.append(f"  {endpoint}{param_note} -- {source_note}")
+        srcs = e["sources"]
+        source_note = (srcs[0] if len(srcs) == 1 else f"{srcs[0]} +{len(srcs) - 1} more") if srcs else "?"
+        return f"  {endpoint} [{tag}]{methods}{param_note} -- {source_note}"
+
+    listed = len(merged) - len(groups["spec_doc"])
+    finders = "jsluice + regex" if not jsluice_error else "regex only"
+    lines = [f"{warning}{listed} candidate endpoint(s) found in {path!r} ({finders}):"]
+    sections = (
+        ("relative", "Relative paths"),
+        ("in_scope", "In-scope absolute URLs"),
+        ("third_party", "Third-party / out-of-scope hosts (candidates only -- do NOT test without a scope check)"),
+        ("unknown", "Scope unknown (no active engagement file)"),
+    )
+    for key, title in sections:
+        if groups[key]:
+            lines.append(f"\n{title} ({len(groups[key])}):")
+            lines.extend(_line(ep) for ep in groups[key])
+    if groups["spec_doc"]:
+        hosts = sorted({js_endpoints.host_of(ep).split(":", 1)[0] for ep in groups["spec_doc"]})
+        lines.append(f"\nSpec/doc links not listed: {len(groups['spec_doc'])} ({', '.join(hosts)})")
+    if truncated:
+        lines.append(f"\n(stopped at max_results={max_results})")
     return "\n".join(lines)
 
 

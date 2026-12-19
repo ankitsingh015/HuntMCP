@@ -119,3 +119,140 @@ def test_no_findings_still_reports_cleanly(tmp_path, monkeypatch):
     monkeypatch.setattr(secrets_server, "run_tool", _fake_run_tool_factory([]))
     output = secrets_server.scan_directory(str(tmp_path), redact=False)
     assert "No secrets found" in output
+
+
+# --- BROKEN-3: extract_endpoints = jsluice + regex union ----------------------
+
+def _jsluice_fake(rows, calls=None, returncode=0, stderr=""):
+    """run_tool stand-in for `jsluice urls <files>`: records the call and
+    prints `rows` as JSON lines, same shape as the real binary."""
+    def _fake(name, args, retry_on_rate_limit=False, timeout=None,
+              extra_mounts=None, extra_mounts_rw=None, **kw):
+        if calls is not None:
+            calls.append({"name": name, "args": list(args), "extra_mounts": extra_mounts})
+        out = "\n".join(json.dumps(r) for r in rows)
+        return subprocess.CompletedProcess(args=args, returncode=returncode, stdout=out, stderr=stderr)
+    return _fake
+
+
+def _no_engagement(monkeypatch, tmp_path):
+    monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(tmp_path / "missing-engagement.yaml"))
+
+
+def test_extract_endpoints_unions_jsluice_and_regex_with_tags(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    js = tmp_path / "js"
+    js.mkdir()
+    bundle = js / "app.js"
+    bundle.write_text('const g="/graphql"; fetch("/api/v1/users");')
+    (js / "notes.md").write_text('"/api/not-js"')
+    calls = []
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([
+        {"url": "/api/v1/users", "method": "POST", "bodyParams": ["name"], "filename": str(bundle)},
+        {"url": "EXPR/api/orgs/EXPR/members", "method": "GET", "filename": str(bundle)},
+    ], calls))
+
+    out = secrets_server.extract_endpoints(str(js))
+
+    assert calls and calls[0]["name"] == "jsluice" and calls[0]["args"][0] == "urls"
+    assert calls[0]["extra_mounts"] == [os.path.realpath(str(js))]
+    assert str(bundle) in calls[0]["args"] and not any(a.endswith(".md") for a in calls[0]["args"])
+    assert "/api/v1/users [jsluice+regex] POST (params: name)" in out
+    assert "/api/orgs/{EXPR}/members [jsluice] GET" in out
+    assert "/graphql [regex]" in out
+    assert "WARNING" not in out
+
+
+def test_extract_endpoints_falls_back_to_regex_loudly_when_jsluice_missing(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    (tmp_path / "app.js").write_text('fetch("/api/v1/users")')
+
+    def _missing(*a, **kw):
+        raise FileNotFoundError("jsluice")
+    monkeypatch.setattr(secrets_server, "run_tool", _missing)
+
+    out = secrets_server.extract_endpoints(str(tmp_path))
+    assert out.startswith("WARNING: jsluice did not run")
+    assert "regex fallback only" in out
+    assert "/api/v1/users [regex]" in out
+
+
+def test_extract_endpoints_warns_on_jsluice_nonzero_exit(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    (tmp_path / "app.js").write_text('fetch("/api/v1/users")')
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([], returncode=2, stderr="boom"))
+    out = secrets_server.extract_endpoints(str(tmp_path))
+    assert out.startswith("WARNING: jsluice did not run")
+    assert "/api/v1/users [regex]" in out
+
+
+def test_extract_endpoints_never_says_none_found_when_jsluice_failed(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    (tmp_path / "app.js").write_text("var x = 1;")
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([], returncode=1, stderr="x"))
+    out = secrets_server.extract_endpoints(str(tmp_path))
+    assert out.startswith("WARNING: jsluice did not run")
+
+
+def test_extract_endpoints_groups_absolute_urls_by_engagement_scope(tmp_path, monkeypatch):
+    eng = tmp_path / "engagement.yaml"
+    eng.write_text("target: example.test\nin_scope:\n  - '*.example.test'\nout_of_scope: []\n")
+    monkeypatch.setenv("HUNTMCP_ENGAGEMENT_PATH", str(eng))
+    js = tmp_path / "js"
+    js.mkdir()
+    (js / "app.js").write_text(
+        'a="https://api.example.test/internal/export";'
+        'b="https://hooks.slack.com/services/T0/B0/x";'
+        'c="https://react.dev/errors/418";'
+    )
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([]))
+
+    out = secrets_server.extract_endpoints(str(js))
+    inscope = out.index("In-scope absolute URLs")
+    third = out.index("Third-party / out-of-scope hosts")
+    assert inscope < out.index("https://api.example.test/internal/export") < third
+    assert third < out.index("https://hooks.slack.com/services/T0/B0/x")
+    assert "Spec/doc links not listed: 1" in out
+    assert "react.dev/errors" not in out
+
+
+def test_extract_endpoints_marks_absolute_urls_unknown_without_engagement(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    (tmp_path / "app.js").write_text('a="https://api.example.test/internal/export";')
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([]))
+    out = secrets_server.extract_endpoints(str(tmp_path))
+    assert "Scope unknown (no active engagement file)" in out
+    assert "https://api.example.test/internal/export" in out
+
+
+def test_extract_endpoints_truncation_note_only_when_something_was_cut(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    (tmp_path / "app.js").write_text('"/api/a" "/api/b"')
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([]))
+    assert "stopped at max_results" not in secrets_server.extract_endpoints(str(tmp_path), max_results=2)
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([
+        {"url": "/api/c", "type": "fetch", "filename": str(tmp_path / "app.js")}]))
+    assert "stopped at max_results=2" in secrets_server.extract_endpoints(str(tmp_path), max_results=2)
+
+
+def test_extract_endpoints_skips_symlinks_leaving_the_mount_for_jsluice(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    outside = tmp_path / "outside.js"
+    outside.write_text('"/api/outside"')
+    js = tmp_path / "js"
+    js.mkdir()
+    (js / "app.js").write_text('"/api/in"')
+    (js / "link.js").symlink_to(outside)
+    calls = []
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([], calls))
+    secrets_server.extract_endpoints(str(js))
+    assert [os.path.basename(a) for a in calls[0]["args"][1:]] == ["app.js"]
+
+
+def test_extract_endpoints_truncation_note_when_regex_alone_overflows(tmp_path, monkeypatch):
+    _no_engagement(monkeypatch, tmp_path)
+    (tmp_path / "app.js").write_text('"/api/a" "/api/b" "/api/c"')
+    monkeypatch.setattr(secrets_server, "run_tool", _jsluice_fake([]))
+    out = secrets_server.extract_endpoints(str(tmp_path), max_results=2)
+    assert "stopped at max_results=2" in out
+    assert out.count("[regex]") == 2
