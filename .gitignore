@@ -58,6 +58,10 @@ data/writeups/h1-*.md
 data/writeups/.h1-done.txt
 data/writeups/.h1-ingest*.log
 data/writeups/.h1-manifest.tsv
+# Bulk hexbrain writeup set (12.5k files, ingested 2026-11-17): same reasoning
+# as h1-* above. Human decision (2026-12-19): keep local, out of git.
+data/writeups/hexbrain-*.md
+data/writeups/.hexbrain-done.txt
 
 # Lessons Registry — real engagement data (target names, findings, client
 # info) NEVER belongs in this repo, even privately. Only the sanitized
