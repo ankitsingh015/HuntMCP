@@ -19,12 +19,35 @@ priority order section any time you're deciding what to test next.
 
 ## Program check (before anything else)
 
-Most past effort went into programs that never pay and often never reply.
+Most past effort went into programs that never pay and often never reply,
+and into hardened big programs that took thousands of calls and gave nothing.
 Before recon, check and record:
 
 - **Rewards:** does the program pay (bounty table or platform listing), or is
-  it a VDP (thanks/HoF only)? Record `rewards: paid | vdp` in
+  it a VDP (thanks/HoF only)? Always record `rewards: paid | vdp` in
   `engagement.yaml`.
+- **Scorecard:** score the target before day 1 (each criterion 0/1/2) and
+  write it into `engagement.yaml`. When choosing between candidates, score
+  them all and pick the highest total. VDPs are allowed; the paid weight is
+  what ranks them lower.
+
+  ```yaml
+  rewards: paid          # paid | vdp. Always set.
+  scorecard:             # before day 1; 0/1/2 each
+    paid: 2              # weight x3. 2 = bounty table, 1 = small/unclear reward, 0 = VDP
+    responsive: 1        # replies or payouts seen in the last ~6 months
+    soft: 2              # small/mid company, new program (<6 months), or self-hosted
+    self_signup: 2       # 2 = free signup, 2 accounts possible; 1 = trial/invite; 0 = none
+    money_or_roles: 1    # payments, wallets, credits, or team roles/permissions
+    low_competition: 1   # not a huge, heavily hunted program
+    fit: 1               # not heavily hardened (big WAF, mature program) while discovery is weak
+    total: 14            # paid*3 + the rest, max 18
+  outcome:               # fill in at close
+    findings: 0          # confirmed findings, lows included
+    sent: 0              # reports sent
+    accepted: 0          # reports accepted/triaged as valid
+    paid: 0              # amount, e.g. "$150", or 0
+  ```
 - **Alive:** a recent policy page, a working channel (platform, form or
   security@ address), and any sign of recent replies or a disclosed-reports
   list.

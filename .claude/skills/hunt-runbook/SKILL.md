@@ -29,8 +29,10 @@ The ledger is surface-map-mcp: every discovered thing is a node, every
 
 ## 1. Program check
 
-`Skill engagement-setup` -> "Program check": paid or VDP, alive, excluded
-classes into `engagement.yaml`. Dead or VDP -> one line to the human.
+`Skill engagement-setup` -> "Program check": `rewards: paid | vdp`, the
+scorecard, alive, excluded classes into `engagement.yaml`. Dead or VDP -> one
+line to the human. At close, fill in `outcome:` (findings / sent / accepted /
+paid).
 
 ## 2. Asset sweep (breadth before depth)
 
