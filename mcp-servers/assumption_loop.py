@@ -269,9 +269,12 @@ def _score(item: dict) -> float:
                  * item.get("boost", 1.0) / max(item.get("cost", 1.0), 0.1), 4)
 
 
-def plan(graph: dict, inventories=None, path: str | None = None, patterns_path: str | None = None) -> dict:
+def plan(graph: dict, inventories=None, path: str | None = None, patterns_path: str | None = None,
+         extra=None) -> dict:
     """Create (idempotently) every provenance-pair and catalog assumption and
-    (re)score the open ones from the current graph."""
+    (re)score the open ones from the current graph. `extra` = keyed candidates
+    from another planner (identity_linking.candidates): new keys are added,
+    open ones refreshed, decided ones kept as they are."""
     p = _p(path)
     patterns = load_patterns(patterns_path)
     added = 0
@@ -306,6 +309,20 @@ def plan(graph: dict, inventories=None, path: str | None = None, patterns_path: 
             item["score"] = _score(item)
             by_key[c["key"]] = item
             added += 1
+        for c in extra or []:
+            if not isinstance(c, dict) or not c.get("key"):
+                continue
+            fields = dict(c)
+            pat = fields.get("pattern") or {}
+            fields["pattern_hits"] = patterns.get(_pattern_key(pat), 0) if pat else 0
+            item = by_key.get(c["key"])
+            if item is None:
+                item = _new(data, fields)
+                by_key[c["key"]] = item
+                added += 1
+            elif item["status"] in OPEN:
+                item.update(fields)
+            item["score"] = _score(item)
         _save(data, p)
     return {"added": added, "total": len(data["items"])}
 
@@ -363,6 +380,8 @@ def _get(data: dict, aid: str) -> dict:
 
 
 def _expand(data: dict, hit: dict) -> list[str]:
+    if hit.get("kind") == "linking":
+        return _expand_linking(data, hit)
     if hit.get("kind") != "provenance":
         return []
     w, r = hit["writer"], hit["reader"]
@@ -373,6 +392,22 @@ def _expand(data: dict, hit: dict) -> list[str]:
         xw, xr = x["writer"], x["reader"]
         if (xw["id"] == w["id"] or xw.get("subsystem") == w.get("subsystem")
                 or (xr["id"] == r["id"] and x["attribute"] == hit["attribute"])):
+            x["boost"] = max(x.get("boost", 1.0), VARIANT_BOOST)
+            x["variant_of"] = hit["id"]
+            x["score"] = _score(x)
+            out.append(x["id"])
+    return out
+
+
+def _expand_linking(data: dict, hit: dict) -> list[str]:
+    """The same linking template on another SSO entry or another target (the
+    same flaw elsewhere). Other templates on the same SSO entry are different
+    flaws and keep their own ranking."""
+    out = []
+    for x in data["items"]:
+        if x is hit or x.get("kind") != "linking" or x["status"] not in OPEN:
+            continue
+        if x.get("template") == hit.get("template"):
             x["boost"] = max(x.get("boost", 1.0), VARIANT_BOOST)
             x["variant_of"] = hit["id"]
             x["score"] = _score(x)
@@ -408,6 +443,9 @@ def record_run(aid: str, arm: str, hit: bool, evidence: str, path: str | None = 
                 pattern = {"attribute": item["attribute"], "writer_subsystem": item["writer"].get("subsystem"),
                            "reader_purpose": item["reader"].get("purpose"),
                            "cross_account": bool(item["writer"].get("cross_account"))}
+            elif item.get("kind") == "linking" and isinstance(item.get("pattern"), dict):
+                pattern = {k: item["pattern"].get(k) for k in ("attribute", "writer_subsystem", "reader_purpose")}
+                pattern["cross_account"] = False
         _save(data, p)
     if pattern:
         _append_pattern(pattern, patterns_path)

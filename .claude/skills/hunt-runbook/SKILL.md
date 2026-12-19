@@ -100,7 +100,7 @@ owner sees X", "Y must be unguessable", "partner Z is trusted for W") and
 chain ideas with `case-mcp log_hypothesis`. Blocked by scope -> turn it into
 a question for the program now, not at the end.
 
-**Thinking core (thinking-mcp, C1 + C2)** -- the trust gaps no scanner
+**Thinking core (thinking-mcp, C1 + C2 + C3)** -- the trust gaps no scanner
 finds (staff panel changes an email that login then trusts, a legacy API
 changes a phone without OTP, a client-sent tenant id, a coupon that applies
 twice):
@@ -110,7 +110,12 @@ twice):
    other-tenant -- so every role's forms are seen.
 2. `seed_provenance()` -> `provenance_graph()`. Read it: add every writer or
    reader the field names missed (`add_writer` / `add_reader`: support
-   tools, mobile/legacy APIs, invite and import flows, SSO).
+   tools, mobile/legacy APIs, invite and import flows, SSO). If the app has a
+   "Sign in with <IdP>" the C3 identity-linking assumptions (pre-account
+   takeover, IdP email-claim trust, email change then SSO, unlink/relink,
+   invite with another address, merge) are planned automatically; a sign-in
+   the walk missed -> `add_sso_entry(authorize_url, start_page)`. They need an
+   IdP account you control (roster) and fresh `+alias` victim addresses.
 3. `next_assumptions()` -> run the top one's STEPS with the existing tools
    (browser-mcp `live_request` / `run_mutations`, idor-mcp
    `replay_authz_two_step`, roster mailboxes). Victims are roster identities

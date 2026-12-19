@@ -12,6 +12,13 @@ verified flag, owner id) and every assumption the agent writes becomes a
 falsifiable assumption with minimal steps, an explicit oracle and a control,
 ranked by expected information per cost (orders, never drops).
 
+C3 Identity-Linking (identity_linking.py): when the app has an SSO sign-in
+(seen by the UI walk, or add_sso_entry), the account-linking assumptions --
+pre-account takeover via password sign-up, IdP email-claim trust
+(email_verified / iss+sub), unconfirmed email change then SSO, unlink ->
+relink, invite redeemed with another address, merge without proof -- join
+the same ranked list.
+
 The agent RUNS the steps with the existing scoped tools (browser-mcp
 live_request / run_mutations, idor-mcp replay_authz_two_step, roster
 mailboxes) -- this server sends nothing, has no network access and no scope
@@ -26,6 +33,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import assumption_loop as A  # noqa: E402
+import identity_linking as L  # noqa: E402
 import provenance_graph as P  # noqa: E402
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
@@ -33,7 +41,8 @@ app = FastMCP("thinking-mcp")
 
 
 def _replan() -> dict:
-    return A.plan(P.load(), inventories=P.load_inventories())
+    graph, invs = P.load(), P.load_inventories()
+    return A.plan(graph, inventories=invs, extra=L.candidates(graph, invs))
 
 
 def _fmt_item(x: dict) -> str:
@@ -112,12 +121,50 @@ def set_verification(writer_id: str, verification: str, evidence: str) -> str:
 
 
 @app.tool()
+def add_sso_entry(authorize_url: str, start_page: str = "") -> str:
+    """Record an SSO sign-in the walk missed ("Sign in with Google", a SAML
+    tile, an enterprise-SSO page) so the C3 account-linking assumptions are
+    planned for it. authorize_url = the IdP authorize / SAML SSO URL (query is
+    dropped, nothing secret is stored); start_page = the app page where that
+    sign-in starts. Re-plans assumptions."""
+    try:
+        sid = L.add_sso_entry(authorize_url, start_page)
+    except ValueError as e:
+        return f"error: {e}"
+    plan = _replan()
+    return f"SSO entry {sid} recorded; assumptions +{plan['added']}."
+
+
+def _linking_lines(graph: dict) -> list[str]:
+    f = L.facets(graph, P.load_inventories())
+    if not f["sso"]:
+        return ["identity linking (C3): no SSO sign-in seen -- if the app has one, add_sso_entry()."]
+    out = ["identity linking (C3):"]
+    out += [f"  SSO {e['authorize']} start={e.get('start_page') or '?'} ({e['source']})" for e in f["sso"]]
+    labels = (("signup", "sign-up writer"), ("email_change", "email-change writer"),
+              ("unlink", "unlink endpoint"), ("invite", "invite endpoint"), ("merge", "merge endpoint"))
+    missing = []
+    for key, label in labels:
+        for x in f[key]:
+            out.append(f"  {label}: {x['method']} {x['endpoint']}" + (f" '{x['control']}'" if x.get("control") else ""))
+        if not f[key]:
+            missing.append(label)
+    if missing:
+        out.append("  missing (not seen -- add_writer / walk more if the app has them): " + ", ".join(missing))
+    return out
+
+
+@app.tool()
 def provenance_graph() -> str:
     """Print the graph: per attribute its writers (subsystem, verification,
-    cross-account, identity) and readers (purpose)."""
+    cross-account, identity) and readers (purpose), then what the C3
+    identity-linking planner sees (SSO entries, sign-up / email-change
+    writers, unlink / invite / merge endpoints)."""
     g = P.load()
     if not g["attributes"]:
-        return "empty graph -- run UI walks per identity, then seed_provenance()."
+        lines = _linking_lines(g)
+        head = "empty graph -- run UI walks per identity, then seed_provenance()."
+        return head if len(lines) == 1 and "no SSO" in lines[0] else head + "\n" + "\n".join(lines)
     out = []
     for attr, slot in sorted(g["attributes"].items()):
         out.append(f"{attr}:")
@@ -130,6 +177,7 @@ def provenance_graph() -> str:
             out.append(f"  READER {r['id']} {r['method']} {r['endpoint']} purpose={r['purpose']} ({r['source']})")
         if not slot["writers"] or not slot["readers"]:
             out.append("  (no pairs yet: find the missing " + ("writer" if not slot["writers"] else "reader") + ")")
+    out += _linking_lines(g)
     return "\n".join(out)
 
 
