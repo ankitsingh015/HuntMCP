@@ -488,6 +488,64 @@ def test_matrix_node_id_leaves_leaked_roles_open_in_vulnerable_mode(env, vulnera
     assert surface_map.get_node(nid)["tested"] == {}
 
 
+def test_matrix_leak_without_emit_finding_says_how_to_record_it(env, vulnerable_app, monkeypatch, tmp_path):
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "surface-map.json"))
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    out = _matrix_call(vulnerable_app, ids=_role_ids(), node_id=nid)
+    assert "emit_finding=True" in out
+
+
+def test_matrix_leak_with_emit_finding_turns_the_exact_cell_finding(env, vulnerable_app, monkeypatch, tmp_path):
+    # BROKEN-1: runbook flow matrix(node_id, emit_finding) -> ledger cell FINDING
+    import coverage_manifest
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    mp = str(tmp_path / "surface-map.json")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", mp)
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    out = _matrix_call(vulnerable_app, ids=_role_ids(), node_id=nid, emit_finding=True)
+    found = _rows("SELECT id, parameter FROM findings ORDER BY id", env)
+    by_param = {r["parameter"]: r["id"] for r in found}
+    bob_fid, carol_fid = by_param["ledger_ref@bobby"], by_param["ledger_ref@carol"]
+    assert f"authz:other-tenant:read -> FINDING #{bob_fid}" in out
+    assert f"authz:zero-permission:read -> FINDING #{carol_fid}" in out
+    assert "left OPEN" not in out
+    node = surface_map.get_node(nid)
+    assert node["cell_findings"] == {"authz:other-tenant:read": [bob_fid],
+                                     "authz:zero-permission:read": [carol_fid]}
+    assert node["tested"] == {}
+    cells = {c["vuln_class"]: c["state"] for c in
+             coverage_manifest.compute_manifest(map_path=mp)["nodes"][0]["cells"]}
+    assert cells["authz:other-tenant:read"] == "covered"
+    assert cells["authz:zero-permission:read"] == "covered"
+    assert cells["authz:read-only:read"] == "open" and cells["authz:other-tenant:write"] == "open"
+    # a re-run keeps one finding per identity and one link per cell
+    _matrix_call(vulnerable_app, ids=_role_ids(), node_id=nid, emit_finding=True)
+    assert surface_map.get_node(nid)["cell_findings"]["authz:other-tenant:read"] == [bob_fid]
+
+
+def test_matrix_never_claims_finding_when_the_evidence_was_not_saved(env, vulnerable_app, monkeypatch, tmp_path):
+    # review fix: no evidence row -> the ledger keeps the cell open, so the tool must not say FINDING
+    import surface_map
+    monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
+    monkeypatch.setenv("HUNTMCP_SURFACE_MAP_PATH", str(tmp_path / "surface-map.json"))
+    monkeypatch.setattr(case_store, "add_evidence", lambda *a, **k: {"error": "disk full"})
+    nid = surface_map.add_node("service", "ledger API", "svc:ledger")
+    out = _matrix_call(vulnerable_app, ids=_role_ids(), node_id=nid, emit_finding=True)
+    assert "-> FINDING" not in out
+    assert "authz:other-tenant:read left OPEN (bobby: LEAKED)" in out and "no evidence" in out
+    assert surface_map.get_node(nid).get("cell_findings", {}) == {}
+
+
+def test_mcp_json_turns_the_authz_matrix_on_for_idor_mcp():
+    # #245: on via the project MCP config; the code default (and the lab refusal case) stay off
+    with open(os.path.join(ROOT, ".mcp.json")) as fh:
+        cfg = json.load(fh)
+    assert cfg["mcpServers"]["idor-mcp"]["env"]["HUNTMCP_VALAUTHZ"] == "1"
+
+
 def test_matrix_rejects_an_unknown_role_without_requests(env, vulnerable_app, monkeypatch):
     monkeypatch.setenv("HUNTMCP_VALAUTHZ", "1")
     out = _matrix_call(vulnerable_app, ids=json.dumps([{"name": "b", "bearer_token": BOB, "role": "admin"}]))

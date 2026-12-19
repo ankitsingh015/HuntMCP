@@ -237,3 +237,52 @@ def test_generic_class_does_not_close_authz_cells(tmp_path):
     surface_map.mark_tested(nid, "idor", "A<->B swap 404", path=mp)
     out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
     assert out["counts"]["open"] == 10
+
+
+# ---- BROKEN-1: a finding linked to one exact cell -------------------------
+
+def _evidence_finding(db, cls="IDOR_MULTISTEP", endpoint="http://h/authz/ledger/{carried}"):
+    f = case_store.create_finding(cls, endpoint, db_path=db)
+    case_store.add_evidence("metadata", "{}", finding_id=f["id"], db_path=db)
+    return f["id"]
+
+
+def test_cell_linked_finding_covers_only_that_authz_cell(tmp_path):
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("service", "Orders API", "svc:orders", path=mp)
+    fid = _evidence_finding(db)
+    surface_map.attach_finding(nid, fid, vuln_class="authz:other-tenant:read", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert _cell(out, nid, "authz:other-tenant:read")["state"] == "covered"
+    for other in ("authz:other-tenant:write", "authz:read-only:read", "authz:zero-permission:read",
+                  "authz:revoked:read"):
+        assert _cell(out, nid, other)["state"] == "open"
+    assert out["counts"] == {"covered": 1, "na": 0, "tested": 0, "open": 9}
+
+
+def test_cell_linked_finding_without_evidence_stays_open(tmp_path):
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("service", "Orders API", "svc:orders", path=mp)
+    f = case_store.create_finding("IDOR_MULTISTEP", "http://h/x", db_path=db)  # no evidence
+    surface_map.attach_finding(nid, f["id"], vuln_class="authz:other-tenant:read", path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert _cell(out, nid, "authz:other-tenant:read")["state"] == "open"
+
+
+def test_plain_attach_of_an_idor_finding_closes_no_authz_cell(tmp_path):
+    # guard: no alias may let one IDOR finding cover role/verb cells nobody tested
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("service", "Orders API", "svc:orders", path=mp)
+    for cls in ("idor", "bola", "IDOR_MULTISTEP", "access-control"):
+        surface_map.attach_finding(nid, _evidence_finding(db, cls), path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert out["counts"]["covered"] == 0 and out["counts"]["open"] == 10
+
+
+def test_idor_multistep_covers_an_endpoint_idor_cell(tmp_path):
+    mp, db = _mp(tmp_path), _db(tmp_path)
+    nid = surface_map.add_node("endpoint", "/api/carts/{id}", "ep:carts", path=mp)
+    surface_map.attach_finding(nid, _evidence_finding(db), path=mp)
+    out = coverage_manifest.compute_manifest(db_path=db, map_path=mp)
+    assert _cell(out, nid, "idor")["state"] == "covered"
+    assert _cell(out, nid, "access-control")["state"] == "open"

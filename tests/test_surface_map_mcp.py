@@ -179,3 +179,30 @@ def test_ledger_empty_map_never_implies_secure(tmp_path, monkeypatch):
     out = srv.ledger()
     assert "nothing may be called secure" in out
     assert "MISSING read-only, zero-permission, other-tenant, owner" in out
+
+
+def test_attach_finding_with_cell_shows_finding_in_ledger(tmp_path, monkeypatch):
+    # BROKEN-1: attach_finding(node, finding, vuln_class=<cell>) turns that exact cell FINDING
+    import case_store
+    _isolate_ledger(tmp_path, monkeypatch)
+    db = str(tmp_path / "case.db")
+    monkeypatch.setenv("HUNTMCP_CASE_DB_PATH", db)
+    srv.add_node("service", "Orders API", "svc:orders")
+    f = case_store.create_finding("idor", "/api/orders/{id}", db_path=db)
+    case_store.add_evidence("response", "bob read alice's order", finding_id=f["id"], db_path=db)
+    assert srv.attach_finding(1, f["id"]) == f"Attached finding {f['id']} to node #1."
+    assert "0 finding" in srv.ledger()  # plain attach: no authz cell
+    out = srv.attach_finding(1, f["id"], vuln_class="authz:other-tenant:read")
+    assert "authz:other-tenant:read" in out
+    led = srv.ledger()
+    assert "1 finding" in led and "9 open" in led
+    line = next(ln for ln in led.splitlines() if "authz:other-tenant:read" in ln)
+    assert "FINDING" in line
+
+
+def test_attach_finding_tool_reports_a_bad_cell_as_an_error(tmp_path, monkeypatch):
+    _isolate_ledger(tmp_path, monkeypatch)
+    srv.add_node("service", "Orders API", "svc:orders")
+    out = srv.attach_finding(1, 3, vuln_class="authz:other_tenant:read")
+    assert out.startswith("Error:") and "authz:other-tenant:read" in out  # lists the valid cells
+    assert srv.attach_finding(9, 3, vuln_class="authz:other-tenant:read") == "No node #9."

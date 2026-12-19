@@ -13,9 +13,12 @@ Design guarantees (see docs/superpowers/specs/2026-11-17-knowledge-map-layer-des
 - No network, no scope/budget interaction -- pure local state.
 
 Node shape:
-  {id, kind, label, signature, parent_id, state, precedent, findings, meta, na, tested}
+  {id, kind, label, signature, parent_id, state, precedent, findings, meta, na, tested,
+   cell_findings}
 state in {discovered, precedent-bound, testing, tested}. na / tested map a
-vuln_class (coverage cell) to its recorded reason (#159 / #247).
+vuln_class (coverage cell) to its recorded reason (#159 / #247). cell_findings
+(optional, absent on older maps) maps one exact cell key to the finding ids
+linked to it (BROKEN-1: authz:<role>:<verb> cells).
 """
 
 from __future__ import annotations
@@ -134,10 +137,30 @@ def set_precedent(node_id: int, precedent, path: str | None = None) -> bool:
     return _update(node_id, path, _m)
 
 
-def attach_finding(node_id: int, finding_id: int, path: str | None = None) -> bool:
+def attach_finding(node_id: int, finding_id: int, vuln_class: str = "", path: str | None = None) -> bool:
+    """Link a case-mcp finding to a node. With `vuln_class` (a ledger cell key such
+    as authz:other-tenant:read) the finding is also linked to that ONE cell, so it
+    covers exactly that cell and no sibling role/verb cell (BROKEN-1). Only an
+    authz:* cell the node really has is accepted (normalized to lower case); any
+    other value raises ValueError, so a typo or a wrong class can never be stored
+    as a dead link or close a cell it does not match. Returns False for an
+    unknown node."""
+    cell = (vuln_class or "").strip().lower()
+
     def _m(n):
+        if cell:
+            import coverage_manifest  # local: coverage_manifest imports this module
+            valid = sorted(c for c in coverage_manifest.required_classes(n) if c.startswith("authz:"))
+            if cell not in valid:
+                raise ValueError(f"{vuln_class.strip()!r} is not an authz cell of node #{n['id']}; "
+                                 f"valid cells: {', '.join(valid) or 'none (not a service node)'}. "
+                                 "Other classes need no vuln_class: a plain attach is matched by class.")
         if finding_id not in n["findings"]:
             n["findings"].append(finding_id)
+        if cell:
+            ids = n.setdefault("cell_findings", {}).setdefault(cell, [])
+            if finding_id not in ids:
+                ids.append(finding_id)
     return _update(node_id, path, _m)
 
 

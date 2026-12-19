@@ -247,8 +247,8 @@ def replay_authz_two_step(url: str, carried_path: str, step2_url_template: str,
                           step1_method: str = "GET", step2_method: str = "GET",
                           step1_body: str = "", emit_finding: bool = False,
                           owner_label: str = "", other_label: str = "") -> str:
-    """P3-VALAUTHZ two-step authorization replay (feature-flagged: set HUNTMCP_VALAUTHZ=1;
-    off by default, in which case use sweep_idor). `url` is step 1, fetched as the OWNER;
+    """P3-VALAUTHZ two-step authorization replay (feature-flagged: HUNTMCP_VALAUTHZ=1, set for
+    idor-mcp in .mcp.json; the code default is off, in which case use sweep_idor). `url` is step 1, fetched as the OWNER;
     `carried_path` is the dotted JSON path in its response that yields an opaque id (e.g.
     "carts.0.cart_ref"); `step2_url_template` is step 2 with exactly one `{carried}`
     placeholder, same origin as `url`. Step 2 is fetched as the owner (stable baseline,
@@ -355,7 +355,8 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
                         owner_cookie_header: str = "", owner_bearer_token: str = "",
                         identities_json: str = "", emit_finding: bool = False,
                         owner_label: str = "", node_id: int = 0) -> str:
-    """P3-VALAUTHZ identity matrix (feature-flagged: HUNTMCP_VALAUTHZ=1; off by default). The same
+    """P3-VALAUTHZ identity matrix (feature-flagged: HUNTMCP_VALAUTHZ=1, set for idor-mcp in
+    .mcp.json; the code default is off). The same
     owner-fetch-and-compare oracle as replay_authz_two_step, run once per declared identity against the
     OWNER's object: e.g. a same-tenant user, an admin, a user of another tenant. READ-ONLY (GET): a
     state-changing step is refused -- use replay_authz_two_step for that. `identities_json` is a JSON
@@ -373,8 +374,9 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
     #247 ledger: pass node_id (a surface-map `service` node) and give each identity a "role" (one of
     read-only, zero-permission, other-tenant, revoked); a PROTECTED or EXPECTED_ACCESS row then marks
     that node's authz:<role>:read cell tested (should_have_access=true is only allowed for read-only).
-    Any other verdict (LEAKED, AMBIGUOUS, ...) re-opens the cell, even if an earlier run marked it
-    tested -- follow it up. Requires scope-gate clearance first (Tier-2)."""
+    A LEAKED row with emit_finding=True links its finding to exactly that cell (ledger: FINDING).
+    Any other verdict (AMBIGUOUS, ..., or LEAKED without emit_finding) re-opens the cell, even if an
+    earlier run marked it tested -- follow it up. Requires scope-gate clearance first (Tier-2)."""
     start = time.monotonic()
 
     def _done(text: str, requests: int = 0, rows=()) -> str:
@@ -436,12 +438,13 @@ def replay_authz_matrix(url: str, carried_path: str, step2_url_template: str,
         lines.append(f"{r.name}: {r.verdict} ({len(r.result.requests)} requests)"
                      + (" [policy: should have access]" if r.should_have_access else ""))
         lines.append(f"    {r.result.detail}")
+    emitted: dict = {}
     if emit_finding:
         emitted = authz_diff.emit_matrix_findings(rows, wf)
         lines.append(f"Findings recorded: {emitted} (DISCOVERED -- confirm independently before CONFIRMED)."
                      if emitted else "No finding recorded (no identity was wrongly allowed).")
     if node_id:
-        lines += _record_ledger_cells(node_id, rows, roles, step2_url_template)
+        lines += _record_ledger_cells(node_id, rows, roles, step2_url_template, emitted)
     return _done("\n".join(lines), total, rows)
 
 
@@ -449,11 +452,18 @@ _LEDGER_ROLES = {"read-only", "zero-permission", "other-tenant", "revoked"}
 _LEDGER_CLOSING = {"PROTECTED", "EXPECTED_ACCESS"}
 
 
-def _record_ledger_cells(node_id: int, rows, roles: dict, step2_url_template: str) -> list[str]:
-    """#247: write each role-tagged matrix row into the surface-map ledger. Only a PROTECTED /
-    EXPECTED_ACCESS verdict closes a cell (tested); every other verdict leaves it open."""
+def _record_ledger_cells(node_id: int, rows, roles: dict, step2_url_template: str,
+                        emitted: dict | None = None) -> list[str]:
+    """#247: write each role-tagged matrix row into the surface-map ledger. A PROTECTED /
+    EXPECTED_ACCESS verdict closes a cell (tested). A LEAKED row whose finding was recorded
+    (emit_finding=True) is linked to exactly that cell, so the ledger shows it as FINDING
+    (BROKEN-1). Every other verdict leaves the cell open."""
     import surface_map
     out = []
+    backed: set = set()
+    if any((v or {}).get("finding_id") for v in (emitted or {}).values()):
+        import coverage_signal  # the SAME evidence-backed predicate coverage_manifest uses
+        backed = {f["id"] for f in coverage_signal.evidence_backed_findings()}
     for r in rows:
         role = roles.get(r.name)
         if not role:
@@ -464,7 +474,24 @@ def _record_ledger_cells(node_id: int, rows, roles: dict, step2_url_template: st
                 surface_map.clear_tested(node_id, cell)  # a stale 'tested' must not hide this result
             except OSError as e:
                 out.append(f"Ledger: could not re-open {cell}: {e}")
-            out.append(f"Ledger: {cell} left OPEN ({r.name}: {r.verdict}) -- follow it up.")
+            fid = ((emitted or {}).get(r.name) or {}).get("finding_id") if r.verdict == "LEAKED" else None
+            if fid and fid not in backed:
+                # the ledger only counts evidence-backed findings: never claim FINDING without one
+                out.append(f"Ledger: {cell} left OPEN ({r.name}: LEAKED) -- finding #{fid} has no evidence "
+                           "row (the write failed), so it does not count yet; fix that and re-run.")
+                continue
+            if fid:
+                try:
+                    ok = surface_map.attach_finding(node_id, fid, vuln_class=cell)
+                except (ValueError, OSError) as e:
+                    out.append(f"Ledger: could not link finding #{fid} to {cell}: {e}")
+                    continue
+                out.append(f"Ledger: node #{node_id} {cell} -> FINDING #{fid} (DISCOVERED -- confirm "
+                           "independently before reporting)." if ok
+                           else f"Ledger: no surface-map node #{node_id}; finding #{fid} not linked to {cell}.")
+                continue
+            hint = " Re-run with emit_finding=True to record it as a FINDING." if r.verdict == "LEAKED" else ""
+            out.append(f"Ledger: {cell} left OPEN ({r.name}: {r.verdict}) -- follow it up.{hint}")
             continue
         how = f"replay_authz_matrix {r.name}: {r.verdict} on {redact_text(step2_url_template)[:200]}"
         try:
