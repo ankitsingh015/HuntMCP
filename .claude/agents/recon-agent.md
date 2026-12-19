@@ -114,9 +114,14 @@ flags anything abandoned for 30+ minutes).
    directory — cheap, local-file-only (not a live-target action itself),
    catches exposed API keys/tokens before scan-agent even starts. Also
    call `mcp__secrets-mcp` `extract_endpoints(path)` on it — same
-   directory, complementary result: every `/api/...`-shaped path literal
-   the bundle references (with route params like `:id`/`{id}` already
-   pulled out), not just secrets. This is how you catch routes that never
+   directory, complementary result: every route the bundle references
+   (jsluice + regex, each line tagged with the finder; relative paths,
+   `/graphql`-style single segments, `${base}/api/...` templates, absolute
+   URLs; methods and route/query/body param names pulled out), not just
+   secrets. Absolute URLs come grouped by scope -- only the in-scope group
+   is testable; third-party hosts are listed for review, never tested from
+   that list. A leading `WARNING: jsluice did not run` means regex-only
+   results. This is how you catch routes that never
    showed up in katana's own crawl because nothing on the rendered pages
    links to them directly — a webhook receiver, an internal/admin path,
    a route only ever called from inside the JS itself.

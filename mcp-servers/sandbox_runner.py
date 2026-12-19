@@ -68,7 +68,7 @@ import uuid
 
 # Bump this only alongside a corresponding, deliberate
 # mcp-servers/sandbox/Dockerfile version/tag change -- never silently.
-SANDBOX_IMAGE = "localhost/huntmcp-sandbox:2026-10-20"
+SANDBOX_IMAGE = "localhost/huntmcp-sandbox:2026-12-19"
 
 # In-container path for each approved logical tool name. Impacket's
 # ad-recon-mcp callers resolve to one of 3 possible on-host binary names
@@ -83,6 +83,7 @@ _TOOL_MAP: dict[str, str] = {
     "ffuf": "/opt/tools/ffuf",
     "dalfox": "/opt/tools/dalfox",
     "gitleaks": "/opt/tools/gitleaks",
+    "jsluice": "/opt/tools/jsluice",
     "nmap": "/usr/bin/nmap",
     "curl": "/usr/bin/curl",
     "wget": "/usr/bin/wget",

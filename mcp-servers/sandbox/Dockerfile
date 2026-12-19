@@ -33,6 +33,11 @@ RUN mkdir -p /opt/tools && \
     go install github.com/ffuf/ffuf/v2@v2.1.0 && \
     go install github.com/hahwul/dalfox/v2@v2.13.0 && \
     go install github.com/zricethezav/gitleaks/v8@v8.30.1 && \
+    # jsluice (BROKEN-3): AST-based JS URL/endpoint extraction for secrets-mcp's
+    # extract_endpoints(). No tagged releases upstream, so pinned to a commit
+    # pseudo-version. Needs cgo (tree-sitter); golang:bookworm has gcc and the
+    # final stage is also bookworm, so the glibc-linked binary runs there.
+    CGO_ENABLED=1 go install github.com/BishopFox/jsluice/cmd/jsluice@v0.0.0-20240110145140-0ddfab153e06 && \
     rm -rf /root/.cache/go-build /root/go/pkg
 
 # =============================================================================
